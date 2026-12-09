@@ -112,6 +112,14 @@ public class SunsetScorer {
 
 		final Double rainFactor = rain == null ? null : ramp(rain, 0, 1, 0.2, 0.7, 2, 0.1);
 
+		// The aerosols are not the model's own, so without any of its weather there is nothing
+		// to say: scored on clarity alone, an empty model would come out near perfect. That
+		// happens on days before a model's history begins.
+		if (canvas == null && localLow == null && horizon == null && rainFactor == null && humidity == null
+						&& visibilityKm == null) {
+			return Optional.empty();
+		}
+
 		final double[][] weighted = {
 						{CANVAS_WEIGHT, orNaN(canvas)},
 						{LOCAL_LOW_WEIGHT, orNaN(localLow)},

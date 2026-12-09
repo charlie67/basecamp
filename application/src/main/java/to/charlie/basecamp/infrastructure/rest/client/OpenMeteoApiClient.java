@@ -11,6 +11,8 @@ import org.springframework.web.client.RestClientException;
 import to.charlie.basecamp.configuration.OpenMeteoProperties;
 
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,12 +62,25 @@ public class OpenMeteoApiClient {
 	 */
 	public Map<String, Object> getForecast(final double lat, final double lon, final List<String> models, final int days,
 	                                       final String daily) {
-		recordCalls("forecast", 1, LOCAL_VARIABLE_COUNT + 1, models.size(), days);
+		return getLocal(properties.getForecastUrl(), lat, lon, models, Days.next(days), daily);
+	}
+
+	/**
+	 * {@link #getForecast} for days already past, from {@code start} to {@code end} inclusive,
+	 * as the point's own local days. A model with nothing that far back answers with nulls.
+	 */
+	public Map<String, Object> getPastForecast(final double lat, final double lon, final List<String> models,
+	                                           final LocalDate start, final LocalDate end, final String daily) {
+		return getLocal(properties.getHistoricalForecastUrl(), lat, lon, models, Days.between(start, end), daily);
+	}
+
+	private Map<String, Object> getLocal(final String url, final double lat, final double lon, final List<String> models,
+	                                     final Days days, final String daily) {
+		recordCalls("forecast", 1, LOCAL_VARIABLE_COUNT + 1, models.size(), days.count());
 		return restClient.get()
-						.uri(properties.getForecastUrl()
-														+ "?latitude={lat}&longitude={lon}&hourly={hourly}&daily={daily}"
-														+ "&timezone=auto&timeformat=unixtime&forecast_days={days}&models={models}",
-										lat, lon, LOCAL_VARIABLES, daily, days, String.join(",", models))
+						.uri(url + "?latitude={lat}&longitude={lon}&hourly={hourly}&daily={daily}"
+										+ "&timezone=auto&timeformat=unixtime&models={models}" + days.query(),
+										lat, lon, LOCAL_VARIABLES, daily, String.join(",", models))
 						.retrieve()
 						.body(ONE_LOCATION);
 	}
@@ -75,15 +90,25 @@ public class OpenMeteoApiClient {
 	 * given, with both the sunset and the sunrise times: the weather is the same for either,
 	 * so one answer serves both. Each point's days are its own local ones.
 	 */
-	@SuppressWarnings("unchecked")
 	public List<Map<String, Object>> getForecasts(final List<double[]> points, final String model, final int days) {
-		recordCalls("forecast", points.size(), LOCAL_VARIABLE_COUNT + 2, 1, days);
+		return getForecasts(properties.getForecastUrl(), points, model, Days.next(days));
+	}
+
+	/** {@link #getForecasts} for days already past, from {@code start} to {@code end} inclusive. */
+	public List<Map<String, Object>> getPastForecasts(final List<double[]> points, final String model,
+	                                                  final LocalDate start, final LocalDate end) {
+		return getForecasts(properties.getHistoricalForecastUrl(), points, model, Days.between(start, end));
+	}
+
+	@SuppressWarnings("unchecked")
+	private List<Map<String, Object>> getForecasts(final String url, final List<double[]> points, final String model,
+	                                               final Days days) {
+		recordCalls("forecast", points.size(), LOCAL_VARIABLE_COUNT + 2, 1, days.count());
 		final Object body = restClient.get()
-						.uri(properties.getForecastUrl()
-														+ "?latitude={lats}&longitude={lons}&hourly={hourly}&daily=sunset,sunrise"
-														+ "&timezone=auto&timeformat=unixtime&forecast_days={days}&models={model}",
+						.uri(url + "?latitude={lats}&longitude={lons}&hourly={hourly}&daily=sunset,sunrise"
+										+ "&timezone=auto&timeformat=unixtime&models={model}" + days.query(),
 										coordinates(points, point -> point[0]), coordinates(points, point -> point[1]),
-										LOCAL_VARIABLES, days, model)
+										LOCAL_VARIABLES, model)
 						.retrieve()
 						.body(Object.class);
 		// Asked for a single location, Open-Meteo answers with an object rather than a list.
@@ -101,13 +126,23 @@ public class OpenMeteoApiClient {
 	 * point: asked for a single location, Open-Meteo answers with an object rather than a list.
 	 */
 	public List<Map<String, Object>> getCloud(final List<double[]> points, final List<String> models, final int days) {
-		recordCalls("forecast", points.size(), 2, models.size(), days);
+		return getCloud(properties.getForecastUrl(), points, models, Days.next(days));
+	}
+
+	/** {@link #getCloud} for days already past, which are UTC days here rather than local ones. */
+	public List<Map<String, Object>> getPastCloud(final List<double[]> points, final List<String> models,
+	                                              final LocalDate start, final LocalDate end) {
+		return getCloud(properties.getHistoricalForecastUrl(), points, models, Days.between(start, end));
+	}
+
+	private List<Map<String, Object>> getCloud(final String url, final List<double[]> points, final List<String> models,
+	                                           final Days days) {
+		recordCalls("forecast", points.size(), 2, models.size(), days.count());
 		return restClient.get()
-						.uri(properties.getForecastUrl()
-														+ "?latitude={lats}&longitude={lons}&hourly=cloud_cover_low,cloud_cover_mid"
-														+ "&timeformat=unixtime&forecast_days={days}&models={models}",
+						.uri(url + "?latitude={lats}&longitude={lons}&hourly=cloud_cover_low,cloud_cover_mid"
+										+ "&timeformat=unixtime&models={models}" + days.query(),
 										coordinates(points, point -> point[0]), coordinates(points, point -> point[1]),
-										days, String.join(",", models))
+										String.join(",", models))
 						.retrieve()
 						.body(MANY_LOCATIONS);
 	}
@@ -117,12 +152,21 @@ public class OpenMeteoApiClient {
 	 * forecast uses.
 	 */
 	public Map<String, Object> getAerosols(final double lat, final double lon, final int days) {
-		recordCalls("air_quality", 1, 1, 1, days);
+		return getAerosols(lat, lon, Days.next(days));
+	}
+
+	/** {@link #getAerosols} for days already past, as UTC days. The same API serves both. */
+	public Map<String, Object> getPastAerosols(final double lat, final double lon, final LocalDate start,
+	                                           final LocalDate end) {
+		return getAerosols(lat, lon, Days.between(start, end));
+	}
+
+	private Map<String, Object> getAerosols(final double lat, final double lon, final Days days) {
+		recordCalls("air_quality", 1, 1, 1, days.count());
 		return restClient.get()
-						.uri(properties.getAirQualityUrl()
-														+ "?latitude={lat}&longitude={lon}&hourly=aerosol_optical_depth"
-														+ "&timeformat=unixtime&forecast_days={days}",
-										lat, lon, days)
+						.uri(properties.getAirQualityUrl() + "?latitude={lat}&longitude={lon}&hourly=aerosol_optical_depth"
+										+ "&timeformat=unixtime" + days.query(),
+										lat, lon)
 						.retrieve()
 						.body(ONE_LOCATION);
 	}
@@ -150,6 +194,21 @@ public class OpenMeteoApiClient {
 
 	static double calls(final int locations, final int variables, final int models, final int days) {
 		return locations * Math.max(1, variables * models / 10.0) * Math.max(1, days / 14.0);
+	}
+
+	/**
+	 * Which days a request is for: the next few from today, or a run of dates. The dates are
+	 * ISO dates, which need no escaping, so they go into the query as they are.
+	 */
+	private record Days(String query, int count) {
+
+		static Days next(final int days) {
+			return new Days("&forecast_days=" + days, days);
+		}
+
+		static Days between(final LocalDate start, final LocalDate end) {
+			return new Days("&start_date=" + start + "&end_date=" + end, (int) ChronoUnit.DAYS.between(start, end) + 1);
+		}
 	}
 
 	private static String coordinates(final List<double[]> points, final ToDoubleFunction<double[]> axis) {

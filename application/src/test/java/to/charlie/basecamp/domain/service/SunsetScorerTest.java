@@ -89,6 +89,9 @@ class SunsetScorerTest {
 		final List<WeatherSeries> noPath = path(0, 0).stream().map(point -> WeatherSeries.of(Map.of("hourly", Map.of("time", times())), MODEL)).toList();
 
 		assertThat(scorer.score(SunEvent.SUNSET, DATE, SUNSET, 240, WeatherSeries.of(local, MODEL), noPath, null)).isEmpty();
+		// Clean air is no score on its own: the aerosols come from outside the model.
+		final WeatherSeries cleanAir = WeatherSeries.of(Map.of("hourly", Map.of("time", times(), "aerosol_optical_depth", constant(0.05))), null);
+		assertThat(scorer.score(SunEvent.SUNSET, DATE, SUNSET, 240, WeatherSeries.of(local, MODEL), noPath, cleanAir)).isEmpty();
 	}
 
 	@Test

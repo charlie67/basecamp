@@ -1,12 +1,90 @@
 import { Fragment } from 'react';
-import type { SunEvent, SunsetDay, SunsetFactor, SunsetForecast, SunsetLabel } from '../api/sunset.ts';
+import { HISTORY_START, type SunEvent, type SunsetDay, type SunsetFactor, type SunsetForecast, type SunsetLabel } from '../api/sunset.ts';
 
 export type SunsetStatus =
   | { state: 'loading' }
   | { state: 'error'; message: string }
-  | { state: 'done'; forecast: SunsetForecast };
+  // `pastDate` is the day the forecast is for, which is what it is labelled by:
+  // while another is loading, `updating` is set and this one stays on show.
+  | { state: 'done'; forecast: SunsetForecast; pastDate: PastDate; updating?: boolean };
 
 export const EMPTY = '—';
+
+/**
+ * Which sunsets or sunrises are shown: null for the next few days' forecast, or
+ * one past day, yyyy-mm-dd, to see how it would have scored.
+ */
+export type PastDate = string | null;
+
+// Yesterday by UTC, the latest past day the backend will score: it caches a
+// past day for good, so it only takes days that are over. Today is in the forecast.
+function yesterday(): string {
+  return new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** Whether a picked date is one the backend will score. */
+export function isScorablePastDate(date: string): boolean {
+  return date >= HISTORY_START && date <= yesterday();
+}
+
+export { yesterday as latestPastDate };
+
+/**
+ * The switch between the forecast for the days to come and a past day picked
+ * from a calendar, for the whole map.
+ */
+export function DateChooser({ event, pastDate, onPastDate }: {
+  event: SunEvent;
+  pastDate: PastDate;
+  onPastDate: (date: PastDate) => void;
+}) {
+  const latest = yesterday();
+  const size = 'rounded px-2 py-1 text-xs';
+  const active = 'bg-slate-700 text-slate-100';
+  const inactive = 'text-slate-300 hover:bg-slate-800 hover:text-slate-100';
+
+  return (
+    <div role="group" aria-label={`Which ${event}s to score`} className="flex items-center gap-1">
+      <button
+        type="button"
+        aria-pressed={pastDate === null}
+        onClick={() => onPastDate(null)}
+        className={`${size} ${pastDate === null ? active : inactive}`}
+      >
+        Next few days
+      </button>
+      <label className={`flex min-w-0 flex-1 items-center gap-1.5 ${size} ${pastDate !== null ? active : inactive}`}>
+        <span>Past</span>
+        <input
+          type="date"
+          aria-label={`A past ${event} to score`}
+          min={HISTORY_START}
+          max={latest}
+          value={pastDate ?? ''}
+          // Empty until a whole date has been entered, and cleared to go back.
+          onChange={(change) => {
+            const date = change.target.value;
+            if (!date) onPastDate(null);
+            else if (isScorablePastDate(date)) onPastDate(date);
+          }}
+          className="min-w-0 flex-1 bg-transparent tabular-nums text-slate-100 [color-scheme:dark]"
+        />
+      </label>
+    </div>
+  );
+}
+
+/** What to say when there is nothing to score, for the forecast or a past day. */
+export function nothingToScore(event: SunEvent, pastDate: PastDate): string {
+  return pastDate === null
+    ? `No ${event} here in the next few days.`
+    : `Nothing to score for this ${event}: no model's history goes back to that day here.`;
+}
+
+/** Whether some model had nothing for a past day, which its history not reaching back to it explains. */
+export function someModelMissing(forecast: SunsetForecast, pastDate: PastDate): boolean {
+  return pastDate !== null && forecast.models.some((model) => model.days.length === 0);
+}
 
 /**
  * Which day's comparison is open, by its local date. Undefined until one is
@@ -79,6 +157,11 @@ export function localDate(day: SunsetDay, forecast: SunsetForecast): Date {
 
 export function formatDay(date: Date): string {
   return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+// For a past day, which the day of the month alone does not pin down.
+export function formatLongDay(date: Date): string {
+  return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
 export function formatTime(date: Date): string {
@@ -242,9 +325,10 @@ function Comparison({ forecast, event, days }: {
  * per model. Clicking a row opens the comparison of what each model's score for
  * that sunset is made from.
  */
-function ScoreTable({ forecast, event, openDate: chosen, onOpenDate }: {
+function ScoreTable({ forecast, event, pastDate, openDate: chosen, onOpenDate }: {
   forecast: SunsetForecast;
   event: SunEvent;
+  pastDate: PastDate;
   openDate: OpenDate;
   onOpenDate: (date: string | null) => void;
 }) {
@@ -280,7 +364,7 @@ function ScoreTable({ forecast, event, openDate: chosen, onOpenDate }: {
                 <th className="whitespace-nowrap text-left font-normal">
                   <button type="button" onClick={toggle} aria-expanded={open} className="text-slate-100 hover:text-white">
                     <span className="inline-block w-3 text-slate-500">{open ? '▾' : '▸'}</span>
-                    {formatDay(localDate(first, forecast))}{' '}
+                    {(pastDate === null ? formatDay : formatLongDay)(localDate(first, forecast))}{' '}
                     <span className="text-slate-500">{formatTime(localDate(first, forecast))}</span>
                   </button>
                 </th>
@@ -310,21 +394,26 @@ function ScoreTable({ forecast, event, openDate: chosen, onOpenDate }: {
   );
 }
 
-function Forecast({ forecast, event, openDate, onOpenDate }: {
+function Forecast({ forecast, event, pastDate, openDate, onOpenDate }: {
   forecast: SunsetForecast;
   event: SunEvent;
+  pastDate: PastDate;
   openDate: OpenDate;
   onOpenDate: (date: string | null) => void;
 }) {
   if (forecast.models.every((model) => model.days.length === 0)) {
-    return <p className="mt-3 text-sm text-slate-400">No {event} here in the next few days.</p>;
+    return <p className="mt-3 text-sm text-slate-400">{nothingToScore(event, pastDate)}</p>;
   }
 
   return (
     <>
-      <ScoreTable forecast={forecast} event={event} openDate={openDate} onOpenDate={onOpenDate}/>
+      <ScoreTable forecast={forecast} event={event} pastDate={pastDate} openDate={openDate} onOpenDate={onOpenDate}/>
       <p className="mt-2 text-xs text-slate-500">
-        Weather fetched {new Date(forecast.fetched_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+        {pastDate === null
+          ? `Weather fetched ${new Date(forecast.fetched_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`
+          : `Scored from what each model forecast at the time.${
+            someModelMissing(forecast, pastDate) ? ` ${EMPTY} where a model's history does not go back that far.` : ''
+          }`}
       </p>
     </>
   );
@@ -349,7 +438,10 @@ export default function SunsetPanel({ event, lat, lng, status, openDate, onOpenD
     <div className="absolute bottom-3 left-3 z-[1000] max-h-[calc(100%-1.5rem)] w-[26rem] max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border border-slate-700 bg-slate-900/90 p-4 shadow-lg backdrop-blur">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h2 className="font-medium text-slate-100">{eventTitle(event)}</h2>
+          <h2 className="font-medium text-slate-100">
+            {eventTitle(event)}
+            {status.state === 'done' && status.pastDate !== null && <span className="font-normal text-slate-400"> · past day</span>}
+          </h2>
           <p className="text-xs text-slate-400">
             {lat.toFixed(3)}, {lng.toFixed(3)}
           </p>
@@ -366,7 +458,10 @@ export default function SunsetPanel({ event, lat, lng, status, openDate, onOpenD
 
       {status.state === 'loading' && <p className="mt-3 text-sm text-slate-400">Loading forecast…</p>}
       {status.state === 'error' && <p className="mt-3 text-sm text-red-400">{status.message}</p>}
-      {status.state === 'done' && <Forecast forecast={status.forecast} event={event} openDate={openDate} onOpenDate={onOpenDate}/>}
+      {status.state === 'done' && status.updating && <p className="mt-2 text-xs text-slate-400">Updating…</p>}
+      {status.state === 'done' && (
+        <Forecast forecast={status.forecast} event={event} pastDate={status.pastDate} openDate={openDate} onOpenDate={onOpenDate}/>
+      )}
     </div>
   );
 }

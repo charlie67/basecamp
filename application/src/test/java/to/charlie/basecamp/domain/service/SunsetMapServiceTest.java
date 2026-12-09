@@ -6,9 +6,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 import to.charlie.basecamp.configuration.SunsetProperties;
 import to.charlie.basecamp.domain.model.SunEvent;
+import to.charlie.basecamp.domain.model.dto.sunset.SunsetMapDay;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetMapResponse;
+import to.charlie.basecamp.domain.model.entity.SunsetMapHistoryEntity;
+import to.charlie.basecamp.domain.model.entity.SunsetMapHistoryId;
 import to.charlie.basecamp.domain.model.entity.SunsetMapPointId;
 import to.charlie.basecamp.domain.model.entity.SunsetMapWeatherEntity;
+import to.charlie.basecamp.infrastructure.dal.repository.SunsetMapHistoryRepository;
 import to.charlie.basecamp.infrastructure.dal.repository.SunsetMapWeatherRepository;
 import to.charlie.basecamp.infrastructure.rest.client.OpenMeteoApiClient;
 
@@ -40,15 +44,21 @@ class SunsetMapServiceTest {
 	private static final String MODEL = "ukmo_seamless";
 	private static final long HOUR = 3600;
 	private static final long MIDNIGHT = LocalDate.now(ZoneOffset.UTC).atStartOfDay().toEpochSecond(ZoneOffset.UTC);
+	// A summer's day, asked about once the clocks have gone back, and the midnight its weather starts at.
+	private static final LocalDate PAST = LocalDate.of(2025, 6, 10);
+	private static final long PAST_FIRST_MIDNIGHT = PAST.minusDays(1).atStartOfDay().toEpochSecond(ZoneOffset.UTC);
 
 	private final OpenMeteoApiClient client = mock(OpenMeteoApiClient.class);
 	private final SunsetMapWeatherRepository repository = mock(SunsetMapWeatherRepository.class);
+	private final SunsetMapHistoryRepository historyRepository = mock(SunsetMapHistoryRepository.class);
 	private final SunsetProperties properties = new SunsetProperties();
-	private final SunsetMapService service = new SunsetMapService(client, repository, new SunsetScorer(), properties, new SimpleMeterRegistry());
+	private final SunsetMapService service = new SunsetMapService(client, repository, historyRepository, new SunsetScorer(), properties, new SimpleMeterRegistry());
 
 	// What the repository holds, and every point Open-Meteo has been asked for.
 	private final Map<SunsetMapPointId, SunsetMapWeatherEntity> cache = new HashMap<>();
 	private final List<double[]> asked = new ArrayList<>();
+	private final Map<SunsetMapHistoryId, SunsetMapHistoryEntity> historyCache = new HashMap<>();
+	private final List<double[]> askedPast = new ArrayList<>();
 	// Low cloud at a point, by its longitude. Clear everywhere unless a test says otherwise.
 	private ToDoubleFunction<Double> lowCloudAtLon = lon -> 0;
 
@@ -68,7 +78,24 @@ class SunsetMapServiceTest {
 		when(client.getForecasts(anyList(), eq(MODEL), anyInt())).thenAnswer(call -> {
 			final List<double[]> points = call.getArgument(0);
 			asked.addAll(points);
-			return points.stream().map(point -> forecast(lowCloudAtLon.applyAsDouble(point[1]))).toList();
+			return points.stream().map(point -> forecast(lowCloudAtLon.applyAsDouble(point[1]), MIDNIGHT, null)).toList();
+		});
+		when(historyRepository.findAllById(any())).thenAnswer(call -> {
+			final List<SunsetMapHistoryEntity> found = new ArrayList<>();
+			((Iterable<SunsetMapHistoryId>) call.getArgument(0)).forEach(id -> found.add(historyCache.get(id)));
+			return found.stream().filter(Objects::nonNull).toList();
+		});
+		when(historyRepository.saveAll(anyList())).thenAnswer(call -> {
+			final List<SunsetMapHistoryEntity> saved = call.getArgument(0);
+			saved.forEach(entity -> historyCache.put(entity.getId(), entity));
+			return saved;
+		});
+		when(client.getPastForecasts(anyList(), eq(MODEL), eq(PAST.minusDays(1)), eq(PAST.plusDays(1)))).thenAnswer(call -> {
+			final List<double[]> points = call.getArgument(0);
+			askedPast.addAll(points);
+			return points.stream()
+							.map(point -> forecast(lowCloudAtLon.applyAsDouble(point[1]), PAST_FIRST_MIDNIGHT, "Europe/London"))
+							.toList();
 		});
 	}
 
@@ -182,11 +209,55 @@ class SunsetMapServiceTest {
 		verify(client, never()).getForecasts(anyList(), any(), anyInt());
 	}
 
-	/** Three days of a fine evening sky, in the shape Open-Meteo answers with for a single model. */
-	private static Map<String, Object> forecast(final double low) {
+	@Test
+	void aPastDayIsScoredOnItsOwnFromItsOwnWeather() {
+		final SunsetMapResponse map = service.getPastMap(SunEvent.SUNSET, 51.03, -2.95, 51.38, -2.3, PAST);
+
+		assertThat(map.days()).hasSize(1);
+		final SunsetMapDay day = map.days().getFirst();
+		assertThat(day.date()).isEqualTo(PAST);
+		assertThat(day.time()).isEqualTo(PAST_FIRST_MIDNIGHT + 24 * HOUR + 16 * HOUR + HOUR / 2);
+		// Open-Meteo gives today's GMT, but London was on BST that day.
+		assertThat(day.utcOffsetSeconds()).isEqualTo(3600);
+		assertThat(day.scores()).hasSize(25).allSatisfy(score -> assertThat(score).isGreaterThan(9.5));
+		assertThat(askedPast).isNotEmpty();
+		verify(client, never()).getForecasts(anyList(), any(), anyInt());
+	}
+
+	@Test
+	void aPastDayIsKeptForGood() {
+		service.getPastMap(SunEvent.SUNSET, 51.03, -2.95, 51.38, -2.3, PAST);
+		final int fetched = askedPast.size();
+		historyCache.values().forEach(entity -> entity.setFetchedAt(Instant.now().minus(Duration.ofDays(365))));
+
+		final SunsetMapResponse again = service.getPastMap(SunEvent.SUNSET, 51.03, -2.95, 51.38, -2.3, PAST);
+
+		assertThat(askedPast).hasSize(fetched);
+		assertThat(again.days()).hasSize(1);
+	}
+
+	@Test
+	void aPastDayIsCachedApartFromTheForecast() {
+		service.getMap(SunEvent.SUNSET, 51.03, -2.95, 51.38, -2.3);
+		final int forecastRows = cache.size();
+
+		service.getPastMap(SunEvent.SUNSET, 51.03, -2.95, 51.38, -2.3, PAST);
+
+		// Every one of the area's 25 points is fetched for the day, though the forecast has them all.
+		assertThat(askedPast.stream().filter(point -> point[0] >= 51 && point[0] <= 51.4 && point[1] >= -3 && point[1] <= -2.2))
+						.hasSize(25);
+		assertThat(cache).hasSize(forecastRows);
+		assertThat(historyCache).hasSize(askedPast.size());
+	}
+
+	/**
+	 * Three days of a fine evening sky from the given midnight, in the shape Open-Meteo answers
+	 * with for a single model, with its time zone where one is given.
+	 */
+	private static Map<String, Object> forecast(final double low, final long midnight, final String timezone) {
 		final List<Number> times = new ArrayList<>();
 		for (int hour = 0; hour < 72; hour++) {
-			times.add(MIDNIGHT + hour * HOUR);
+			times.add(midnight + hour * HOUR);
 		}
 		final Map<String, Object> hourly = new HashMap<>();
 		hourly.put("time", times);
@@ -202,12 +273,16 @@ class SunsetMapServiceTest {
 		final List<Number> sunsets = new ArrayList<>();
 		final List<Number> sunrises = new ArrayList<>();
 		for (int day = 0; day < 3; day++) {
-			days.add(MIDNIGHT + day * 24 * HOUR);
-			sunsets.add(MIDNIGHT + day * 24 * HOUR + 16 * HOUR + HOUR / 2);
-			sunrises.add(MIDNIGHT + day * 24 * HOUR + 7 * HOUR + HOUR / 2);
+			days.add(midnight + day * 24 * HOUR);
+			sunsets.add(midnight + day * 24 * HOUR + 16 * HOUR + HOUR / 2);
+			sunrises.add(midnight + day * 24 * HOUR + 7 * HOUR + HOUR / 2);
 		}
-		return Map.of("utc_offset_seconds", 0, "hourly", hourly,
-						"daily", Map.of("time", days, "sunset", sunsets, "sunrise", sunrises));
+		final Map<String, Object> forecast = new HashMap<>(Map.of("utc_offset_seconds", 0, "hourly", hourly,
+						"daily", Map.of("time", days, "sunset", sunsets, "sunrise", sunrises)));
+		if (timezone != null) {
+			forecast.put("timezone", timezone);
+		}
+		return forecast;
 	}
 
 	private static List<Number> constant(final double value) {

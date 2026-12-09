@@ -1,11 +1,22 @@
-import {useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {ABOVE_TOOLBAR, MapView, TOOLBAR_BUTTON, type PickedPoint} from './MapPage.tsx';
-import SunsetPanel, {eventTitle, modelName, type OpenDate, type SunsetStatus} from '../components/SunsetPanel.tsx';
+import SunsetPanel, {
+    DateChooser,
+    eventTitle,
+    formatLongDay,
+    isScorablePastDate,
+    latestPastDate,
+    modelName,
+    type OpenDate,
+    type PastDate,
+    type SunsetStatus,
+} from '../components/SunsetPanel.tsx';
 import ForecastPage, {ForecastCallout} from '../components/ForecastPage.tsx';
 import {SpinnerIcon, SunriseIcon, SunsetIcon} from '../components/icons.tsx';
 import {useIsMobile} from '../lib/useIsMobile.ts';
 import {
     AreaTooLargeError,
+    HISTORY_START,
     fetchSunsetForecast,
     fetchSunsetMap,
     type SunEvent,
@@ -40,19 +51,43 @@ function sunsetTime(day: SunsetMapDay): string {
         .toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit', timeZone: 'UTC'});
 }
 
+/** The scores on the map, with the past day they are for, or null for the forecast. */
+interface ShownMap {
+    map: SunsetMap;
+    pastDate: PastDate;
+}
+
+/** Which day the scores on the map are for and when, or why there are none. */
+function mapNote(event: SunEvent, shown: ShownMap, day: SunsetMapDay | undefined): string {
+    const model = modelName(shown.map.model).short;
+    if (!day) {
+        return shown.pastDate === null
+            ? `No ${event} here in the next few days.`
+            : `Nothing to score on that day: ${model}'s history does not go back that far.`;
+    }
+    if (shown.pastDate !== null) {
+        return `${eventTitle(event)} was about ${sunsetTime(day)} · ${model}, as forecast at the time`;
+    }
+    return `${eventTitle(event)} ${day.time * 1000 < Date.now() ? 'was ' : ''}about ${sunsetTime(day)} · ${model} forecast`;
+}
+
 /**
  * What the colours on the map mean, which evening they are for, and the switch
- * that turns them off.
+ * that turns them off. The day is picked here, from the next few or any past one,
+ * and holds for the whole map, the forecast at a point included.
  */
-function Legend({event, enabled, onToggle, map, status, dayIndex, onDay}: {
+function Legend({event, enabled, onToggle, shown, status, dayIndex, onDay, pastDate, onPastDate}: {
     event: SunEvent;
     enabled: boolean;
     onToggle: () => void;
-    map: SunsetMap | null;
+    shown: ShownMap | null;
     status: OverlayStatus;
     dayIndex: number;
     onDay: (index: number) => void;
+    pastDate: PastDate;
+    onPastDate: (date: PastDate) => void;
 }) {
+    const map = shown?.map;
     const day = map?.days[dayIndex];
 
     return (
@@ -62,10 +97,15 @@ function Legend({event, enabled, onToggle, map, status, dayIndex, onDay}: {
                 <input type="checkbox" checked={enabled} onChange={onToggle} className="h-4 w-4 accent-orange-500"/>
             </label>
 
+            <div className="mt-2">
+                <DateChooser event={event} pastDate={pastDate} onPastDate={onPastDate}/>
+            </div>
+
             {enabled && (
                 <>
-                    {map && map.days.length > 0 && (
-                        <div className="mt-2 flex gap-1">
+                    {/* The days of the forecast on show, so not while a past day is picked. */}
+                    {pastDate === null && shown?.pastDate === null && map && map.days.length > 0 && (
+                        <div className="mt-1 flex gap-1">
                             {map.days.map((each, index) => (
                                 <button
                                     key={each.date}
@@ -94,21 +134,17 @@ function Legend({event, enabled, onToggle, map, status, dayIndex, onDay}: {
                     {status.state === 'error' && <p className="mt-2 text-xs text-red-400">{status.message}</p>}
                     {status.state === 'too-wide' && <p className="mt-2 text-xs text-amber-400">{status.message}</p>}
                     {status.state === 'loading' && !map && <p className="mt-2 text-xs text-slate-400">Loading scores…</p>}
-                    {map && day && (
-                        <p className="mt-2 text-xs text-slate-500" title={modelName(map.model).full}>
-                            {eventTitle(event)} {day.time * 1000 < Date.now() ? 'was ' : ''}about {sunsetTime(day)}
-                            {' · '}{modelName(map.model).short} forecast
+                    {shown && (
+                        <p className="mt-2 text-xs text-slate-500" title={modelName(shown.map.model).full}>
+                            {mapNote(event, shown, day)}
                             {status.state === 'loading' ? ' · updating…' : ''}
                         </p>
-                    )}
-                    {map && map.days.length === 0 && (
-                        <p className="mt-2 text-xs text-slate-400">No {event} here in the next few days.</p>
                     )}
                 </>
             )}
 
             <p className="mt-2 border-t border-slate-700 pt-2 text-xs text-slate-400">
-                Click the map for the full forecast at a point
+                Click the map for the full {pastDate === null ? 'forecast' : 'scores'} at a point
             </p>
         </div>
     );
@@ -133,21 +169,29 @@ const GRADIENT_LABELS = (
  * The phone's legend: just what the colours mean and how the scores are doing,
  * as the day and the on/off switch live in the toolbar.
  */
-function MobileLegend({event, enabled, map, status, dayIndex, picked}: {
+function MobileLegend({event, enabled, shown, status, dayIndex, picked}: {
     event: SunEvent;
     enabled: boolean;
-    map: SunsetMap | null;
+    shown: ShownMap | null;
     status: OverlayStatus;
     dayIndex: number;
     picked: boolean;
 }) {
-    const day = map?.days[dayIndex];
+    const day = shown?.map.days[dayIndex];
     let note: ReactNode = null;
     if (enabled && status.state === 'error') note = <span className="text-red-300">{status.message}</span>;
     else if (enabled && status.state === 'too-wide') note = <span className="text-amber-300">{status.message}</span>;
-    else if (enabled && map && map.days.length === 0) note = `No ${event} here in the next few days.`;
-    else if (enabled && map && day) {
-        note = `${eventTitle(event)} ${day.time * 1000 < Date.now() ? 'was ' : ''}about ${sunsetTime(day)} · ${modelName(map.model).short}`;
+    else if (enabled && shown) {
+        note = (
+            <>
+                {shown.pastDate !== null && day && (
+                    <span className="block font-semibold text-slate-100">
+                        {formatLongDay(new Date(`${day.date}T00:00:00Z`))}
+                    </span>
+                )}
+                {mapNote(event, shown, day)}
+            </>
+        );
     }
 
     return (
@@ -159,29 +203,89 @@ function MobileLegend({event, enabled, map, status, dayIndex, picked}: {
                 </>
             )}
             {note && <p className={enabled ? 'mt-1' : ''}>{note}</p>}
-            {!picked && <p className={enabled || note ? 'mt-1 text-slate-400' : ''}>Tap the map for the forecast there</p>}
+            {!picked && <p className={enabled || note ? 'mt-1 text-slate-400' : ''}>Tap the map for the scores there</p>}
         </div>
     );
 }
 
-/** The days the overlay can show and its on/off switch, for the start of the phone toolbar. */
-function OverlayControls({event, enabled, onToggle, map, status, dayIndex, onDay}: {
+/**
+ * The day the whole map is for, on a phone: a button that opens the device's own
+ * calendar for a past day, and once one is picked, the way back to the forecast.
+ */
+function MobilePastDay({event, pastDate, onPastDate}: {
     event: SunEvent;
-    enabled: boolean;
-    onToggle: () => void;
-    map: SunsetMap | null;
-    status: OverlayStatus;
-    dayIndex: number;
-    onDay: (index: number) => void;
+    pastDate: PastDate;
+    onPastDate: (date: PastDate) => void;
 }) {
-    const Icon = event === 'sunrise' ? SunriseIcon : SunsetIcon;
+    const input = useRef<HTMLInputElement>(null);
+    const open = () => {
+        const element = input.current;
+        if (!element) return;
+        // Not every browser has showPicker, and those that do refuse it now and then.
+        try {
+            element.showPicker();
+        } catch {
+            element.focus();
+        }
+    };
+    const pill = 'h-12 flex-none rounded-full px-3.5 text-sm';
 
     return (
         <>
-            <div role="group" aria-label="Day shown on the map" className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
+            {pastDate !== null && (
+                <button type="button" onClick={() => onPastDate(null)} className={`${pill} text-slate-300 active:bg-slate-800`}>
+                    Forecast
+                </button>
+            )}
+            <button
+                type="button"
+                onClick={open}
+                aria-pressed={pastDate !== null}
+                className={`${pill} ${pastDate !== null ? 'bg-slate-700 font-semibold text-slate-100' : 'text-slate-300 active:bg-slate-800'}`}
+            >
+                {pastDate === null ? 'Past day' : formatLongDay(new Date(`${pastDate}T00:00:00Z`))}
+            </button>
+            {/* Out of sight: the button above opens its calendar. */}
+            <input
+                ref={input}
+                type="date"
+                tabIndex={-1}
+                aria-label={`A past ${event} to score`}
+                min={HISTORY_START}
+                max={latestPastDate()}
+                value={pastDate ?? ''}
+                onChange={(change) => {
+                    const date = change.target.value;
+                    if (!date) onPastDate(null);
+                    else if (isScorablePastDate(date)) onPastDate(date);
+                }}
+                className="pointer-events-none absolute h-0 w-0 opacity-0 [color-scheme:dark]"
+            />
+        </>
+    );
+}
+
+/** The days the overlay can show and its on/off switch, for the start of the phone toolbar. */
+function OverlayControls({event, enabled, onToggle, shown, status, dayIndex, onDay, pastDate, onPastDate}: {
+    event: SunEvent;
+    enabled: boolean;
+    onToggle: () => void;
+    shown: ShownMap | null;
+    status: OverlayStatus;
+    dayIndex: number;
+    onDay: (index: number) => void;
+    pastDate: PastDate;
+    onPastDate: (date: PastDate) => void;
+}) {
+    const Icon = event === 'sunrise' ? SunriseIcon : SunsetIcon;
+    const map = shown?.map;
+
+    return (
+        <>
+            <div role="group" aria-label="Day shown on the map" className="relative flex min-w-0 flex-1 gap-0.5 overflow-x-auto">
                 {!enabled ? (
-                    <span className="px-3 text-sm text-slate-400">Quality overlay off</span>
-                ) : map && map.days.length > 0 ? (
+                    <span className="flex-none self-center px-3 text-sm text-slate-400">Overlay off</span>
+                ) : pastDate !== null ? null : map && shown.pastDate === null && map.days.length > 0 ? (
                     map.days.map((each, index) => (
                         <button
                             key={each.date}
@@ -198,11 +302,12 @@ function OverlayControls({event, enabled, onToggle, map, status, dayIndex, onDay
                         </button>
                     ))
                 ) : status.state === 'loading' ? (
-                    <span className="flex items-center gap-2 px-3 text-sm text-slate-400">
+                    <span className="flex flex-none items-center gap-2 px-3 text-sm text-slate-400">
                         <SpinnerIcon className="h-4 w-4 animate-spin"/>
-                        Loading scores…
+                        Loading…
                     </span>
                 ) : null}
+                <MobilePastDay event={event} pastDate={pastDate} onPastDate={onPastDate}/>
             </div>
             <button
                 type="button"
@@ -233,10 +338,13 @@ export default function SunsetPage({event}: {event: SunEvent}) {
     // The day open in the forecast panel, kept here so moving to another point
     // stays on it rather than going back to the first.
     const [openDate, setOpenDate] = useState<OpenDate>(undefined);
+    // A past day to score in place of the forecast, for the whole map: the
+    // overlay and the point picked on it alike.
+    const [pastDate, setPastDate] = useState<PastDate>(null);
 
     const [overlay, setOverlay] = useState(() => localStorage.getItem(OVERLAY_STORAGE_KEY) !== 'false');
     const [overlayStatus, setOverlayStatus] = useState<OverlayStatus>({state: 'idle'});
-    const [sunsetMap, setSunsetMap] = useState<SunsetMap | null>(null);
+    const [shownMap, setShownMap] = useState<ShownMap | null>(null);
     // Null until a day is picked by hand. Until then the map shows the next one
     // still to come, as today's is no use once it has passed.
     const [dayChoice, setDayChoice] = useState<number | null>(null);
@@ -254,19 +362,30 @@ export default function SunsetPage({event}: {event: SunEvent}) {
         setPicked({lat, lng});
     }, []);
 
+    const onPastDate = (date: PastDate) => {
+        if (date === pastDate) return;
+        // What is on show stays until the other day's scores land, labelled by the
+        // day it is for, as the map's scores do.
+        setStatus((current) => (current.state === 'done' ? {...current, updating: true} : {state: 'loading'}));
+        // The day picked among the forecast's is no use for a past one, nor the
+        // other way about.
+        setDayChoice(null);
+        setPastDate(date);
+    };
+
     useEffect(() => {
         if (!picked) return;
 
         const controller = new AbortController();
-        fetchSunsetForecast(event, picked.lat, picked.lng, controller.signal)
-            .then((forecast) => setStatus({state: 'done', forecast}))
+        fetchSunsetForecast(event, picked.lat, picked.lng, controller.signal, pastDate ?? undefined)
+            .then((forecast) => setStatus({state: 'done', forecast, pastDate}))
             .catch((error: unknown) => {
                 // Aborted by a newer click, whose own request will report instead.
                 if (controller.signal.aborted) return;
                 setStatus({state: 'error', message: error instanceof Error ? error.message : 'Forecast failed'});
             });
         return () => controller.abort();
-    }, [event, picked]);
+    }, [event, picked, pastDate]);
 
     // Asked for again on every move. The scores already on the map stay until the
     // new ones land, and the backend answers from its cache where the views overlap.
@@ -281,9 +400,10 @@ export default function SunsetPage({event}: {event: SunEvent}) {
             event,
             {south: bounds.min_lat, west: bounds.min_lon, north: bounds.max_lat, east: bounds.max_lon},
             controller.signal,
+            pastDate ?? undefined,
         )
             .then((map) => {
-                setSunsetMap(map);
+                setShownMap({map, pastDate});
                 setOverlayStatus({state: 'idle'});
             })
             .catch((error: unknown) => {
@@ -291,7 +411,7 @@ export default function SunsetPage({event}: {event: SunEvent}) {
                 if (controller.signal.aborted) return;
                 if (error instanceof AreaTooLargeError) {
                     // Scores for a fraction of what is now in view would only mislead.
-                    setSunsetMap(null);
+                    setShownMap(null);
                     setOverlayStatus({state: 'too-wide', message: error.message});
                     return;
                 }
@@ -304,16 +424,17 @@ export default function SunsetPage({event}: {event: SunEvent}) {
             window.clearTimeout(retryTimer);
             controller.abort();
         };
-    }, [event, overlay, bounds, retry]);
+    }, [event, overlay, bounds, retry, pastDate]);
 
     const toggleOverlay = () => {
         localStorage.setItem(OVERLAY_STORAGE_KEY, String(!overlay));
         setOverlay(!overlay);
     };
 
+    const sunsetMap = shownMap?.map ?? null;
     const upcoming = sunsetMap ? sunsetMap.days.findIndex((day) => day.time * 1000 > Date.now()) : -1;
     // A day can drop off the end between one answer and the next.
-    const shownDay = sunsetMap ? Math.min(dayChoice ?? Math.max(upcoming, 0), sunsetMap.days.length - 1) : 0;
+    const shownDay = sunsetMap ? Math.max(Math.min(dayChoice ?? Math.max(upcoming, 0), sunsetMap.days.length - 1), 0) : 0;
     const scores = sunsetMap?.days[shownDay]?.scores;
     // Memoised, as the maps repaint whenever they are handed a new field.
     const field = useMemo<ScoreField | null>(() => {
@@ -346,17 +467,19 @@ export default function SunsetPage({event}: {event: SunEvent}) {
                         event={event}
                         enabled={overlay}
                         onToggle={toggleOverlay}
-                        map={sunsetMap}
+                        shown={shownMap}
                         status={overlayStatus}
                         dayIndex={shownDay}
                         onDay={setDayChoice}
+                        pastDate={pastDate}
+                        onPastDate={onPastDate}
                     />
                 }
             >
                 <MobileLegend
                     event={event}
                     enabled={overlay}
-                    map={sunsetMap}
+                    shown={shownMap}
                     status={overlayStatus}
                     dayIndex={shownDay}
                     picked={picked !== null}
@@ -394,10 +517,12 @@ export default function SunsetPage({event}: {event: SunEvent}) {
                 event={event}
                 enabled={overlay}
                 onToggle={toggleOverlay}
-                map={sunsetMap}
+                shown={shownMap}
                 status={overlayStatus}
                 dayIndex={shownDay}
                 onDay={setDayChoice}
+                pastDate={pastDate}
+                onPastDate={onPastDate}
             />
             {picked && (
                 <SunsetPanel

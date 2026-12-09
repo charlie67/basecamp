@@ -15,5 +15,11 @@ import org.springframework.context.annotation.Configuration;
 @Setter
 public class OpenMeteoProperties {
 	private String forecastUrl = "https://api.open-meteo.com/v1/forecast";
+	/**
+	 * The same forecast models as {@link #forecastUrl}, for days already past: each hour as the
+	 * model's run nearest to it had it, so a past day is scored from what was forecast rather
+	 * than from a reanalysis.
+	 */
+	private String historicalForecastUrl = "https://historical-forecast-api.open-meteo.com/v1/forecast";
 	private String airQualityUrl = "https://air-quality-api.open-meteo.com/v1/air-quality";
 }

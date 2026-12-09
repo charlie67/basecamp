@@ -9,13 +9,17 @@ import {
   factorColor,
   factorGroups,
   formatDay,
+  formatLongDay,
   formatTime,
   localDate,
   modelName,
+  nothingToScore,
   number,
   scoreLabel,
+  someModelMissing,
   spread,
   type OpenDate,
+  type PastDate,
   type SunsetStatus,
 } from './SunsetPanel.tsx';
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, SpinnerIcon } from './icons.tsx';
@@ -64,7 +68,9 @@ function shownDay(days: ForecastDay[], openDate: OpenDate): ForecastDay | undefi
 }
 
 // "Today" and "Tomorrow" by the point's own calendar, which the date already is.
-function relativeDay(day: ForecastDay, forecast: SunsetForecast): string {
+// A past day goes by its whole date.
+function relativeDay(day: ForecastDay, forecast: SunsetForecast, pastDate: PastDate): string {
+  if (pastDate !== null) return formatLongDay(localDate(day.first, forecast));
   const localNow = new Date(Date.now() + forecast.utc_offset_seconds * 1000);
   const today = localNow.toISOString().slice(0, 10);
   localNow.setUTCDate(localNow.getUTCDate() + 1);
@@ -108,6 +114,7 @@ export function ForecastCallout({
   className: string;
 }) {
   const forecast = status.state === 'done' ? status.forecast : null;
+  const pastDate = status.state === 'done' ? status.pastDate : null;
   const day = forecast ? shownDay(forecastDays(forecast), openDate) : undefined;
   const coordinates = `${lat.toFixed(3)}, ${lng.toFixed(3)}`;
 
@@ -138,14 +145,14 @@ export function ForecastCallout({
           </span>
         )}
         {forecast && !day && (
-          <span className="text-base text-slate-300">No {event} here in the next few days.</span>
+          <span className="text-base text-slate-300">{nothingToScore(event, pastDate)}</span>
         )}
         {forecast && day && (
           <>
             <ScoreChip score={day.mean} className="h-12 w-12 rounded-xl text-lg" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-base font-semibold text-slate-100">
-                {relativeDay(day, forecast)} · {formatTime(localDate(day.first, forecast))}
+                {relativeDay(day, forecast, pastDate)} · {formatTime(localDate(day.first, forecast))}
               </span>
               <span className="block truncate text-sm text-slate-400">
                 Toward {compassPoint(day.first.azimuth)} · {coordinates}
@@ -284,6 +291,7 @@ export default function ForecastPage({
   onBack: () => void;
 }) {
   const forecast = status.state === 'done' ? status.forecast : null;
+  const pastDate = status.state === 'done' ? status.pastDate : null;
   const days = forecast ? forecastDays(forecast) : [];
   const day = shownDay(days, openDate);
 
@@ -302,7 +310,9 @@ export default function ForecastPage({
           <h1 className="truncate text-lg font-semibold text-slate-100">{eventTitle(event)} forecast</h1>
           <p className="truncate text-sm text-slate-400">
             {lat.toFixed(3)}, {lng.toFixed(3)}
-            {forecast &&
+            {status.state === 'done' && status.updating && ' · updating…'}
+            {forecast && pastDate !== null && ' · as forecast at the time'}
+            {forecast && pastDate === null &&
               ` · weather from ${new Date(forecast.fetched_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`}
           </p>
         </div>
@@ -310,9 +320,24 @@ export default function ForecastPage({
 
       {status.state === 'loading' && <p className="p-4 text-base text-slate-400">Loading forecast…</p>}
       {status.state === 'error' && <p className="p-4 text-base text-red-300">{status.message}</p>}
-      {forecast && !day && <p className="p-4 text-base text-slate-300">No {event} here in the next few days.</p>}
+      {forecast && !day && <p className="p-4 text-base text-slate-300">{nothingToScore(event, pastDate)}</p>}
 
-      {forecast && day && (
+      {forecast && day && pastDate !== null && (
+        <>
+          {/* A single day, so its whole date in place of the tabs. */}
+          <h2 className="flex-none px-4 pb-1 pt-4 text-lg font-semibold text-slate-100">
+            {formatLongDay(localDate(day.first, forecast))}
+          </h2>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-3">
+            <DayDetail forecast={forecast} event={event} day={day} />
+            {someModelMissing(forecast, pastDate) && (
+              <p className="mt-4 text-sm text-slate-400">{EMPTY} where a model's history does not go back that far.</p>
+            )}
+          </div>
+        </>
+      )}
+
+      {forecast && day && pastDate === null && (
         <>
           <div role="tablist" aria-label="Day" className="flex flex-none gap-2 overflow-x-auto px-4 py-3">
             {days.map((each) => {

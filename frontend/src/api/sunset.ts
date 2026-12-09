@@ -73,17 +73,25 @@ export interface SunsetForecast {
   models: SunsetModelForecast[];
 }
 
+// The first day the backend can score a past sunset or sunrise for. Each
+// model's own history starts later; one asked about an earlier day has nothing.
+export const HISTORY_START = '2016-01-01';
+
 /**
  * How good the next few sunsets or sunrises at a point are likely to be, scored
- * separately against each weather model the backend is configured with.
+ * separately against each weather model the backend is configured with. Given a
+ * past `date` (yyyy-mm-dd, the point's local day), how that one would have
+ * scored instead, from what the models forecast for it at the time.
  */
 export async function fetchSunsetForecast(
   event: SunEvent,
   lat: number,
   lon: number,
   signal?: AbortSignal,
+  date?: string,
 ): Promise<SunsetForecast> {
   const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+  if (date) params.set('date', date);
   const token = getAccessToken();
   const response = await fetch(`${appConfig.apiBase}/${event}?${params}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -93,7 +101,7 @@ export async function fetchSunsetForecast(
     throw new Error('Your session expired — reload the page to sign in again.');
   }
   if (response.status === 502) {
-    throw new Error('The weather forecast is unavailable right now.');
+    throw new Error(date ? 'The weather history is unavailable right now.' : 'The weather forecast is unavailable right now.');
   }
   if (!response.ok) {
     throw new Error(`Failed to load ${event} forecast (${response.status})`);
@@ -128,7 +136,8 @@ export interface SunsetMap {
   model: string;
   // When the oldest weather behind the scores was fetched.
   fetched_at: string;
-  // In order from today. A day nothing could be scored for is left out.
+  // In order from today, or the one past day asked for. A day nothing could be
+  // scored for is left out.
   days: SunsetMapDay[];
 }
 
@@ -150,15 +159,23 @@ export class RateLimitedError extends Error {}
 
 /**
  * Sunset or sunrise scores across a whole area, for colouring the map with. The
- * backend picks how finely to score it from how much ground it covers.
+ * backend picks how finely to score it from how much ground it covers. Given a
+ * past `date` (yyyy-mm-dd), the scores for that one day instead, from what the
+ * map's model forecast for it at the time.
  */
-export async function fetchSunsetMap(event: SunEvent, area: SunsetMapArea, signal?: AbortSignal): Promise<SunsetMap> {
+export async function fetchSunsetMap(
+  event: SunEvent,
+  area: SunsetMapArea,
+  signal?: AbortSignal,
+  date?: string,
+): Promise<SunsetMap> {
   const params = new URLSearchParams({
     south: String(area.south),
     west: String(area.west),
     north: String(area.north),
     east: String(area.east),
   });
+  if (date) params.set('date', date);
   const token = getAccessToken();
   const response = await fetch(`${appConfig.apiBase}/${event}/map?${params}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -174,7 +191,7 @@ export async function fetchSunsetMap(event: SunEvent, area: SunsetMapArea, signa
     throw new RateLimitedError('The weather provider is rate limiting. Trying again in a minute.');
   }
   if (response.status === 502) {
-    throw new Error('The weather forecast is unavailable right now.');
+    throw new Error(date ? 'The weather history is unavailable right now.' : 'The weather forecast is unavailable right now.');
   }
   if (!response.ok) {
     throw new Error(`Failed to load the ${event} map (${response.status})`);

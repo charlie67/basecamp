@@ -14,8 +14,11 @@ import to.charlie.basecamp.domain.model.SunEvent;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetDay;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetMapDay;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetMapResponse;
+import to.charlie.basecamp.domain.model.entity.SunsetMapHistoryEntity;
+import to.charlie.basecamp.domain.model.entity.SunsetMapHistoryId;
 import to.charlie.basecamp.domain.model.entity.SunsetMapPointId;
 import to.charlie.basecamp.domain.model.entity.SunsetMapWeatherEntity;
+import to.charlie.basecamp.infrastructure.dal.repository.SunsetMapHistoryRepository;
 import to.charlie.basecamp.infrastructure.dal.repository.SunsetMapWeatherRepository;
 import to.charlie.basecamp.infrastructure.rest.client.OpenMeteoApiClient;
 
@@ -31,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.IntStream;
 
 import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 import static org.springframework.http.HttpStatus.TOO_MANY_REQUESTS;
@@ -46,6 +50,9 @@ import static org.springframework.http.HttpStatus.TOO_MANY_REQUESTS;
  *
  * <p>That also means a point's weather is the same whichever of the two is being scored, so
  * the sunset and the sunrise are answered from the one cache.
+ *
+ * <p>A past day is scored the same way, from what the model forecast for it at the time, and
+ * cached apart from the forecast and for good.
  */
 @Service
 @RequiredArgsConstructor
@@ -75,6 +82,7 @@ public class SunsetMapService {
 
 	private final OpenMeteoApiClient openMeteoApiClient;
 	private final SunsetMapWeatherRepository sunsetMapWeatherRepository;
+	private final SunsetMapHistoryRepository sunsetMapHistoryRepository;
 	private final SunsetScorer sunsetScorer;
 	private final SunsetProperties sunsetProperties;
 	private final MeterRegistry meterRegistry;
@@ -88,7 +96,165 @@ public class SunsetMapService {
 	/** Everything one point's score for one day's sunset or sunrise is worked out from. */
 	private record Moment(LocalDate date, long time, int utcOffsetSeconds, double azimuth, List<Blend> path) {}
 
+	/** One point's weather, whichever cache it came from. */
+	private record Weather(Instant fetchedAt, Map<String, Object> forecast) {}
+
+	/**
+	 * Where the lattice's weather comes from and which of its days are scored: the forecast for
+	 * the next few days, or a single past day.
+	 */
+	private interface Source {
+
+		/** Which of a point's own days are scored, by their index there; -1 where it lacks one. */
+		List<Integer> days(List<LocalDate> dates);
+
+		/** How many days {@link #days} gives, the same for every point. */
+		int dayCount();
+
+		int utcOffsetSeconds(Map<String, Object> forecast, LocalDate date);
+
+		/** The tag the cache lookups are counted under. */
+		String cacheName();
+
+		/** What the cache has for the points that can still be served, by point. */
+		Map<SunsetMapPointId, Weather> cached(List<SunsetMapPointId> points, String model);
+
+		/** Open-Meteo's answer for each of the points, in order. */
+		List<Map<String, Object>> fetch(List<double[]> points, String model);
+
+		void save(List<SunsetMapPointId> points, List<Weather> weather, String model);
+	}
+
+	/** The next few days, from a cache that goes stale as the forecast moves on. */
+	private final class ForecastSource implements Source {
+
+		@Override
+		public List<Integer> days(final List<LocalDate> dates) {
+			return IntStream.range(0, SunsetService.FORECAST_DAYS).boxed().toList();
+		}
+
+		@Override
+		public int dayCount() {
+			return SunsetService.FORECAST_DAYS;
+		}
+
+		@Override
+		public int utcOffsetSeconds(final Map<String, Object> forecast, final LocalDate date) {
+			return ((Number) forecast.get("utc_offset_seconds")).intValue();
+		}
+
+		@Override
+		public String cacheName() {
+			return "map";
+		}
+
+		@Override
+		public Map<SunsetMapPointId, Weather> cached(final List<SunsetMapPointId> points, final String model) {
+			final Instant oldestFresh = Instant.now().minus(sunsetProperties.getMapCacheTtl());
+			final Map<SunsetMapPointId, Weather> found = new HashMap<>();
+			sunsetMapWeatherRepository.findAllById(points).stream()
+							.filter(cached -> cached.getFetchedAt().isAfter(oldestFresh))
+							.filter(cached -> cached.getModel().equals(model))
+							.filter(SunsetMapService::startsToday)
+							.filter(SunsetMapService::hasBothEvents)
+							.forEach(cached -> found.put(cached.getId(), new Weather(cached.getFetchedAt(), cached.getForecast())));
+			return found;
+		}
+
+		@Override
+		public List<Map<String, Object>> fetch(final List<double[]> points, final String model) {
+			return openMeteoApiClient.getForecasts(points, model, SunsetService.FORECAST_DAYS);
+		}
+
+		@Override
+		public void save(final List<SunsetMapPointId> points, final List<Weather> weather, final String model) {
+			final List<SunsetMapWeatherEntity> entities = new ArrayList<>(points.size());
+			for (int i = 0; i < points.size(); i++) {
+				entities.add(SunsetMapWeatherEntity.builder()
+								.id(points.get(i)).fetchedAt(weather.get(i).fetchedAt()).model(model).forecast(weather.get(i).forecast())
+								.build());
+			}
+			sunsetMapWeatherRepository.saveAll(entities);
+		}
+	}
+
+	/**
+	 * One past day, from a cache kept for good. The weather takes in the day either side, for
+	 * the hours before an early sunrise and after a late sunset, as {@link SunsetService} does.
+	 */
+	private final class PastSource implements Source {
+
+		private final LocalDate date;
+
+		private PastSource(final LocalDate date) {
+			this.date = date;
+		}
+
+		@Override
+		public List<Integer> days(final List<LocalDate> dates) {
+			return List.of(dates.indexOf(date));
+		}
+
+		@Override
+		public int dayCount() {
+			return 1;
+		}
+
+		@Override
+		public int utcOffsetSeconds(final Map<String, Object> forecast, final LocalDate day) {
+			return SunsetService.offsetOn(forecast, day);
+		}
+
+		@Override
+		public String cacheName() {
+			return "map_history";
+		}
+
+		@Override
+		public Map<SunsetMapPointId, Weather> cached(final List<SunsetMapPointId> points, final String model) {
+			final Map<SunsetMapPointId, Weather> found = new HashMap<>();
+			sunsetMapHistoryRepository.findAllById(points.stream().map(point -> SunsetMapHistoryId.of(point, date)).toList())
+							.stream()
+							.filter(cached -> cached.getModel().equals(model))
+							.forEach(cached -> found.put(cached.getId().point(), new Weather(cached.getFetchedAt(), cached.getForecast())));
+			return found;
+		}
+
+		@Override
+		public List<Map<String, Object>> fetch(final List<double[]> points, final String model) {
+			return openMeteoApiClient.getPastForecasts(points, model, date.minusDays(1), date.plusDays(1));
+		}
+
+		@Override
+		public void save(final List<SunsetMapPointId> points, final List<Weather> weather, final String model) {
+			final List<SunsetMapHistoryEntity> entities = new ArrayList<>(points.size());
+			for (int i = 0; i < points.size(); i++) {
+				entities.add(SunsetMapHistoryEntity.builder()
+								.id(SunsetMapHistoryId.of(points.get(i), date)).fetchedAt(weather.get(i).fetchedAt()).model(model)
+								.forecast(weather.get(i).forecast())
+								.build());
+			}
+			sunsetMapHistoryRepository.saveAll(entities);
+		}
+	}
+
 	public SunsetMapResponse getMap(final SunEvent event, final double south, final double west, final double north, final double east) {
+		return map(event, south, west, north, east, new ForecastSource());
+	}
+
+	/**
+	 * How one past day's sunset or sunrise would have scored across the area, from what the
+	 * map's model forecast for it at the time.
+	 *
+	 * @param date the local day, which must be over: its weather is cached for good
+	 */
+	public SunsetMapResponse getPastMap(final SunEvent event, final double south, final double west, final double north,
+	                                    final double east, final LocalDate date) {
+		return map(event, south, west, north, east, new PastSource(date));
+	}
+
+	private SunsetMapResponse map(final SunEvent event, final double south, final double west, final double north,
+	                              final double east, final Source source) {
 		final int latStep = latStep(south, west, north, east);
 		final int lonStep = latStep * LON_STEP_FACTOR;
 		final int firstRow = firstRow(south, latStep);
@@ -104,14 +270,14 @@ public class SunsetMapService {
 		}
 
 		final String model = sunsetProperties.getMapModel();
-		final Map<SunsetMapPointId, SunsetMapWeatherEntity> weather = new HashMap<>();
-		load(points, model, weather);
+		final Map<SunsetMapPointId, Weather> weather = new HashMap<>();
+		load(points, model, weather, source);
 
 		// Where each path lies depends on the date at the point, which is only known once
 		// its own weather is in. So the paths are laid out now and loaded in a second pass.
 		final int pathLatStep = Math.max(latStep, PATH_MIN_LAT_STEP);
 		final List<List<Moment>> moments = points.stream()
-						.map(point -> moments(event, point, weather.get(point).getForecast(), model, pathLatStep))
+						.map(point -> moments(event, point, weather.get(point).forecast(), model, pathLatStep, source))
 						.toList();
 		final Set<SunsetMapPointId> pathPoints = new LinkedHashSet<>();
 		moments.forEach(point -> point.forEach(moment -> {
@@ -119,15 +285,15 @@ public class SunsetMapService {
 				moment.path().forEach(blend -> pathPoints.addAll(blend.corners()));
 			}
 		}));
-		load(pathPoints, model, weather);
+		load(pathPoints, model, weather, source);
 
 		final Map<SunsetMapPointId, WeatherSeries> series = new HashMap<>();
-		weather.forEach((id, entity) -> series.put(id, WeatherSeries.of(entity.getForecast(), model)));
+		weather.forEach((id, each) -> series.put(id, WeatherSeries.of(each.forecast(), model)));
 
 		// The middle of the map stands for the whole of it when saying which day and what time.
 		final int middle = (rows / 2) * cols + cols / 2;
 		final List<SunsetMapDay> days = new ArrayList<>();
-		for (int day = 0; day < SunsetService.FORECAST_DAYS; day++) {
+		for (int day = 0; day < source.dayCount(); day++) {
 			final List<Double> scores = new ArrayList<>(points.size());
 			Moment representative = moments.get(middle).get(day);
 			boolean any = false;
@@ -148,7 +314,7 @@ public class SunsetMapService {
 		}
 
 		final Instant oldest = points.stream()
-						.map(point -> weather.get(point).getFetchedAt())
+						.map(point -> weather.get(point).fetchedAt())
 						.min(Instant::compareTo)
 						.orElseThrow();
 		return new SunsetMapResponse(
@@ -180,27 +346,27 @@ public class SunsetMapService {
 		return Math.min(Math.ceilDiv((int) Math.ceil(north * 100), latStep), MAX_LAT_HUNDREDTHS / latStep);
 	}
 
-	/** One entry per forecast day, null for a day the sun does not set or rise on at the point. */
+	/** One entry per day the source scores, null for a day the sun does not set or rise on at the point. */
 	private static List<Moment> moments(final SunEvent event, final SunsetMapPointId point, final Map<String, Object> forecast,
-	                                      final String model, final int pathLatStep) {
-		final int utcOffsetSeconds = ((Number) forecast.get("utc_offset_seconds")).intValue();
+	                                    final String model, final int pathLatStep, final Source source) {
 		final List<LocalDate> dates = SunsetService.dates(forecast);
 		final List<Number> times = SunsetService.times(forecast, event, model);
 
 		final List<Moment> moments = new ArrayList<>();
-		for (int day = 0; day < SunsetService.FORECAST_DAYS; day++) {
+		for (final int day : source.days(dates)) {
 			// Neither happens during polar day or night, which leaves nothing to score.
-			final Number time = times != null && day < times.size() && day < dates.size() ? times.get(day) : null;
+			final Number time = times != null && day >= 0 && day < times.size() && day < dates.size() ? times.get(day) : null;
 			if (time == null || time.longValue() == 0) {
 				moments.add(null);
 				continue;
 			}
-			final double azimuth = SunsetGeometry.azimuth(event, point.lat(), dates.get(day));
+			final LocalDate date = dates.get(day);
+			final double azimuth = SunsetGeometry.azimuth(event, point.lat(), date);
 			final List<Blend> path = SunsetScorer.PATH_POINTS_KM.stream()
 							.map(km -> SunsetGeometry.destination(point.lat(), point.lon(), azimuth, km))
 							.map(place -> blend(place[0], place[1], pathLatStep))
 							.toList();
-			moments.add(new Moment(dates.get(day), time.longValue(), utcOffsetSeconds, azimuth, path));
+			moments.add(new Moment(date, time.longValue(), source.utcOffsetSeconds(forecast, date), azimuth, path));
 		}
 		return moments;
 	}
@@ -247,7 +413,7 @@ public class SunsetMapService {
 
 	/** Puts the weather for every one of the points into {@code weather}, fetching what the cache lacks. */
 	private void load(final Collection<SunsetMapPointId> points, final String model,
-	                  final Map<SunsetMapPointId, SunsetMapWeatherEntity> weather) {
+	                  final Map<SunsetMapPointId, Weather> weather, final Source source) {
 		final List<SunsetMapPointId> wanted = points.stream().filter(point -> !weather.containsKey(point)).distinct().toList();
 		if (wanted.isEmpty()) {
 			return;
@@ -255,37 +421,30 @@ public class SunsetMapService {
 
 		fetchLock.lock();
 		try {
-			final Instant oldestFresh = Instant.now().minus(sunsetProperties.getMapCacheTtl());
-			sunsetMapWeatherRepository.findAllById(wanted).stream()
-							.filter(cached -> cached.getFetchedAt().isAfter(oldestFresh))
-							.filter(cached -> cached.getModel().equals(model))
-							.filter(SunsetMapService::startsToday)
-							.filter(SunsetMapService::hasBothEvents)
-							.forEach(cached -> weather.put(cached.getId(), cached));
+			weather.putAll(source.cached(wanted, model));
 
 			final List<SunsetMapPointId> missing = wanted.stream().filter(point -> !weather.containsKey(point)).toList();
-			SunsetService.countCache(meterRegistry, "map", "hit", wanted.size() - missing.size());
-			SunsetService.countCache(meterRegistry, "map", "miss", missing.size());
+			SunsetService.countCache(meterRegistry, source.cacheName(), "hit", wanted.size() - missing.size());
+			SunsetService.countCache(meterRegistry, source.cacheName(), "miss", missing.size());
 			if (missing.isEmpty()) {
 				return;
 			}
-			log.info("Sunset map weather not in cache for {} of {} points - fetching from Open-Meteo", missing.size(), wanted.size());
+			log.info("Sunset map weather ({}) not in cache for {} of {} points - fetching from Open-Meteo",
+							source.cacheName(), missing.size(), wanted.size());
 
-			final List<SunsetMapWeatherEntity> fetched = new ArrayList<>();
+			final List<SunsetMapPointId> fetchedPoints = new ArrayList<>();
+			final List<Weather> fetched = new ArrayList<>();
 			try {
 				for (int from = 0; from < missing.size(); from += POINTS_PER_REQUEST) {
 					final List<SunsetMapPointId> batch = missing.subList(from, Math.min(from + POINTS_PER_REQUEST, missing.size()));
-					final List<Map<String, Object>> forecasts = openMeteoApiClient.getForecasts(
-									batch.stream().map(point -> new double[]{point.lat(), point.lon()}).toList(),
-									model, SunsetService.FORECAST_DAYS);
+					final List<Map<String, Object>> forecasts = source.fetch(
+									batch.stream().map(point -> new double[]{point.lat(), point.lon()}).toList(), model);
 					if (forecasts.size() != batch.size()) {
 						throw new RestClientException("Open-Meteo answered for " + forecasts.size() + " of " + batch.size() + " points");
 					}
 					final Instant now = Instant.now();
-					for (int i = 0; i < batch.size(); i++) {
-						fetched.add(SunsetMapWeatherEntity.builder()
-										.id(batch.get(i)).fetchedAt(now).model(model).forecast(forecasts.get(i)).build());
-					}
+					fetchedPoints.addAll(batch);
+					forecasts.forEach(forecast -> fetched.add(new Weather(now, forecast)));
 				}
 			} catch (final HttpClientErrorException.TooManyRequests e) {
 				// Every point counts as a call against Open-Meteo's limits. What was fetched
@@ -297,17 +456,20 @@ public class SunsetMapService {
 				throw new ResponseStatusException(BAD_GATEWAY, "Weather forecast unavailable", e);
 			} finally {
 				// Kept even when a later request failed, so that trying again only asks for the rest.
-				save(fetched);
+				save(source, fetchedPoints, fetched, model);
 			}
-			fetched.forEach(entity -> weather.put(entity.getId(), entity));
+			for (int i = 0; i < fetchedPoints.size(); i++) {
+				weather.put(fetchedPoints.get(i), fetched.get(i));
+			}
 		} finally {
 			fetchLock.unlock();
 		}
 	}
 
-	private void save(final List<SunsetMapWeatherEntity> fetched) {
+	private static void save(final Source source, final List<SunsetMapPointId> points, final List<Weather> weather,
+	                         final String model) {
 		try {
-			sunsetMapWeatherRepository.saveAll(fetched);
+			source.save(points, weather, model);
 		} catch (final DataIntegrityViolationException e) {
 			// Another instance cached some of the same points first. Its rows are as good as
 			// these, and this request can answer from what it fetched itself.

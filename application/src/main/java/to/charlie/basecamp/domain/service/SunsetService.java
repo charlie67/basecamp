@@ -13,12 +13,18 @@ import to.charlie.basecamp.domain.model.dto.sunset.SunsetDay;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetForecastResponse;
 import to.charlie.basecamp.domain.model.dto.sunset.SunsetModelForecast;
 import to.charlie.basecamp.domain.model.entity.SunsetCellId;
+import to.charlie.basecamp.domain.model.entity.SunsetHistoryEntity;
+import to.charlie.basecamp.domain.model.entity.SunsetHistoryId;
 import to.charlie.basecamp.domain.model.entity.SunsetWeatherEntity;
+import to.charlie.basecamp.infrastructure.dal.repository.SunsetHistoryRepository;
 import to.charlie.basecamp.infrastructure.dal.repository.SunsetWeatherRepository;
 import to.charlie.basecamp.infrastructure.rest.client.OpenMeteoApiClient;
 
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,7 +35,7 @@ import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 
 /**
  * How good the next few sunsets or sunrises at a point are likely to be, according to each of
- * the configured weather models.
+ * the configured weather models, or how good one in the past would have been.
  *
  * <p>The weather is fetched once per grid cell and event for all the models together and cached; the
  * scores are worked out from it on every request.
@@ -45,6 +51,7 @@ public class SunsetService {
 
 	private final OpenMeteoApiClient openMeteoApiClient;
 	private final SunsetWeatherRepository sunsetWeatherRepository;
+	private final SunsetHistoryRepository sunsetHistoryRepository;
 	private final SunsetScorer sunsetScorer;
 	private final SunsetProperties sunsetProperties;
 	private final MeterRegistry meterRegistry;
@@ -58,8 +65,45 @@ public class SunsetService {
 
 		final Map<String, Object> forecast = weather.getForecast();
 		final int utcOffsetSeconds = ((Number) forecast.get("utc_offset_seconds")).intValue();
+		return new SunsetForecastResponse(cell.lat(), cell.lon(), utcOffsetSeconds, weather.getFetchedAt(),
+						SunsetScorer.PATH_POINTS_KM, score(cell, forecast, dates(forecast), weather.getPath(), weather.getAerosols()));
+	}
+
+	/**
+	 * How one past day's sunset or sunrise at a point would have scored, from what each model
+	 * forecast for it at the time. The same scoring as {@link #getForecast}, for a single day.
+	 *
+	 * @param date the local day at the point, which must be over: its weather is cached for good
+	 */
+	public SunsetForecastResponse getPast(final SunEvent event, final double lat, final double lon, final LocalDate date) {
+		final SunsetCellId cell = SunsetCellId.containing(lat, lon, event);
+		final SunsetHistoryId id = SunsetHistoryId.of(cell, date);
+		// Kept for good: a past day's weather never changes. Only a change to the models refetches.
+		final Optional<SunsetHistoryEntity> cached = sunsetHistoryRepository.findById(id)
+						.filter(weather -> weather.getModels().equals(modelsKey()));
+		countCache(meterRegistry, "history", "hit", cached.isPresent() ? 1 : 0);
+		countCache(meterRegistry, "history", "miss", cached.isPresent() ? 0 : 1);
+		final SunsetHistoryEntity weather = cached.orElseGet(() -> fetchPast(id, cell));
+
+		final Map<String, Object> forecast = weather.getForecast();
+		final List<SunsetModelForecast> models = score(cell, forecast, List.of(date), weather.getPath(), weather.getAerosols());
+		return new SunsetForecastResponse(cell.lat(), cell.lon(), offsetOn(forecast, date), weather.getFetchedAt(),
+						SunsetScorer.PATH_POINTS_KM, models);
+	}
+
+	/**
+	 * Every configured model's score for each of the given days.
+	 *
+	 * @param scored the days to score, each one of the forecast's own days
+	 * @param path   cloud toward the sun for each of {@code scored} in turn, nearest point first
+	 */
+	private List<SunsetModelForecast> score(final SunsetCellId cell, final Map<String, Object> forecast,
+	                                        final List<LocalDate> scored, final List<Map<String, Object>> path,
+	                                        final Map<String, Object> aerosolResponse) {
+		final SunEvent event = cell.getEvent();
 		final List<LocalDate> dates = dates(forecast);
-		final WeatherSeries aerosols = WeatherSeries.of(weather.getAerosols(), null);
+		final WeatherSeries aerosols = WeatherSeries.of(aerosolResponse, null);
+		final int pathPoints = SunsetScorer.PATH_POINTS_KM.size();
 
 		final List<SunsetModelForecast> models = new ArrayList<>();
 		for (final String model : sunsetProperties.getModels()) {
@@ -67,27 +111,25 @@ public class SunsetService {
 			final List<Number> sunsets = times(forecast, event, model);
 			final List<SunsetDay> days = new ArrayList<>();
 
-			for (int day = 0; day < dates.size() && local != null && sunsets != null; day++) {
+			for (int i = 0; i < scored.size() && local != null && sunsets != null; i++) {
+				final LocalDate date = scored.get(i);
+				final int day = dates.indexOf(date);
 				// No sunset or sunrise at all during polar day or night, which leaves nothing to score.
-				final Number sunset = sunsets.get(day);
+				final Number sunset = day < 0 ? null : sunsets.get(day);
 				if (sunset == null || sunset.longValue() == 0) {
 					continue;
 				}
-				final int pathPoints = SunsetScorer.PATH_POINTS_KM.size();
-				final List<WeatherSeries> path = weather.getPath().subList(day * pathPoints, (day + 1) * pathPoints)
+				final List<WeatherSeries> pathSeries = path.subList(i * pathPoints, (i + 1) * pathPoints)
 								.stream()
 								.map(point -> WeatherSeries.of(point, model))
 								.toList();
 
-				final LocalDate date = dates.get(day);
-				sunsetScorer.score(event, date, sunset.longValue(), SunsetGeometry.azimuth(event, cell.lat(), date), local, path, aerosols)
+				sunsetScorer.score(event, date, sunset.longValue(), SunsetGeometry.azimuth(event, cell.lat(), date), local, pathSeries, aerosols)
 								.ifPresent(days::add);
 			}
 			models.add(new SunsetModelForecast(model, days));
 		}
-
-		return new SunsetForecastResponse(
-						cell.lat(), cell.lon(), utcOffsetSeconds, weather.getFetchedAt(), SunsetScorer.PATH_POINTS_KM, models);
+		return models;
 	}
 
 	/**
@@ -114,18 +156,9 @@ public class SunsetService {
 		try {
 			forecast = openMeteoApiClient.getForecast(cell.lat(), cell.lon(), models, FORECAST_DAYS, cell.getEvent().variable());
 
-			// Every day's points go in the one request. The bearing moves a little from day to
-			// day, so each day gets its own.
-			final List<double[]> points = new ArrayList<>();
-			for (final LocalDate date : dates(forecast)) {
-				final double azimuth = SunsetGeometry.azimuth(cell.getEvent(), cell.lat(), date);
-				for (final int km : SunsetScorer.PATH_POINTS_KM) {
-					points.add(SunsetGeometry.destination(cell.lat(), cell.lon(), azimuth, km));
-				}
-			}
 			// These come back on UTC days rather than the cell's local ones, so they are asked
 			// for one day more to be sure of covering the last local day.
-			path = openMeteoApiClient.getCloud(points, models, FORECAST_DAYS + 1);
+			path = openMeteoApiClient.getCloud(pathPoints(cell, dates(forecast)), models, FORECAST_DAYS + 1);
 		} catch (final RestClientException e) {
 			log.error("Failed to fetch sunset weather for cell {},{}", cell.lat(), cell.lon(), e);
 			throw new ResponseStatusException(BAD_GATEWAY, "Weather forecast unavailable", e);
@@ -146,6 +179,83 @@ public class SunsetService {
 			// other one's row is as good as this one's, and this request can answer without it.
 			log.debug("Sunset weather for cell {},{} was cached concurrently", cell.lat(), cell.lon());
 			return weather;
+		}
+	}
+
+	/**
+	 * A past day's weather. The local weather takes in the day either side, for the hours
+	 * before an early sunrise and after a late sunset. The path and the aerosols come on UTC
+	 * days, and a local day can reach into the UTC day either side of it, so those do too.
+	 */
+	private SunsetHistoryEntity fetchPast(final SunsetHistoryId id, final SunsetCellId cell) {
+		final List<String> models = sunsetProperties.getModels();
+		final LocalDate date = id.getDate();
+		log.info("{} weather for {} not in cache for cell {},{} - fetching from Open-Meteo", cell.getEvent(), date,
+						cell.lat(), cell.lon());
+
+		final Map<String, Object> forecast;
+		final List<Map<String, Object>> path;
+		try {
+			forecast = openMeteoApiClient.getPastForecast(cell.lat(), cell.lon(), models, date.minusDays(1), date.plusDays(1),
+							cell.getEvent().variable());
+			path = openMeteoApiClient.getPastCloud(pathPoints(cell, List.of(date)), models, date.minusDays(1), date.plusDays(1));
+		} catch (final RestClientException e) {
+			log.error("Failed to fetch past sunset weather for cell {},{} on {}", cell.lat(), cell.lon(), date, e);
+			throw new ResponseStatusException(BAD_GATEWAY, "Weather history unavailable", e);
+		}
+
+		Map<String, Object> aerosols = null;
+		try {
+			aerosols = openMeteoApiClient.getPastAerosols(cell.lat(), cell.lon(), date.minusDays(1), date.plusDays(1));
+		} catch (final RestClientException e) {
+			log.warn("Failed to fetch past aerosols for cell {},{} on {} - scoring without them", cell.lat(), cell.lon(), date, e);
+		}
+
+		final SunsetHistoryEntity weather = SunsetHistoryEntity.builder()
+						.id(id)
+						.fetchedAt(Instant.now())
+						.models(modelsKey())
+						.forecast(forecast)
+						.path(path)
+						.aerosols(aerosols)
+						.build();
+		try {
+			return sunsetHistoryRepository.save(weather);
+		} catch (final DataIntegrityViolationException e) {
+			log.debug("Past sunset weather for cell {},{} on {} was cached concurrently", cell.lat(), cell.lon(), date);
+			return weather;
+		}
+	}
+
+	/**
+	 * The points along each day's bearing toward the sun, days in order and nearest first. They
+	 * all go in the one request; the bearing moves a little from day to day, so each day gets its own.
+	 */
+	private static List<double[]> pathPoints(final SunsetCellId cell, final List<LocalDate> dates) {
+		final List<double[]> points = new ArrayList<>();
+		for (final LocalDate date : dates) {
+			final double azimuth = SunsetGeometry.azimuth(cell.getEvent(), cell.lat(), date);
+			for (final int km : SunsetScorer.PATH_POINTS_KM) {
+				points.add(SunsetGeometry.destination(cell.lat(), cell.lon(), azimuth, km));
+			}
+		}
+		return points;
+	}
+
+	/**
+	 * The cell's offset from UTC on the given day. Open-Meteo gives every response the offset
+	 * in force today, which for a day before a change of the clocks is not the one its own
+	 * clocks showed, so it is worked out again from the time zone where that is known.
+	 */
+	static int offsetOn(final Map<String, Object> forecast, final LocalDate date) {
+		final int today = ((Number) forecast.get("utc_offset_seconds")).intValue();
+		if (!(forecast.get("timezone") instanceof String timezone)) {
+			return today;
+		}
+		try {
+			return ZoneId.of(timezone).getRules().getOffset(date.atTime(LocalTime.NOON)).getTotalSeconds();
+		} catch (final DateTimeException e) {
+			return today;
 		}
 	}
 
