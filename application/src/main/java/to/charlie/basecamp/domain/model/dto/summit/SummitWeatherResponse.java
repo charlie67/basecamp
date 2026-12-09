@@ -12,7 +12,7 @@ import java.util.List;
  * @param times            unix seconds of each hour forecast, from the current one on
  * @param stale            whether asking for fresh weather failed and some of it is older
  *                         cached weather instead, as old as {@code fetchedAt}
- * @param unavailable      how many summits in view are left out for want of any weather
+ * @param unavailable      how many summits in view have no weather at all, their lists empty
  * @param summits          highest first
  */
 public record SummitWeatherResponse(

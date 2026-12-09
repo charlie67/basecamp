@@ -25,9 +25,11 @@ function Progress({area}: {area: SummitArea}) {
  * The areas whose peaks are fetched ahead of time, so their summits show at once
  * and still show when OpenStreetMap is down. New ones are the area in view, named.
  */
-export default function SummitAreas({bounds, large = false}: {
+export default function SummitAreas({bounds, onSelect, large = false}: {
     // What the map shows, saved as the new area.
     bounds: MapBounds | null;
+    // Takes the map to an area when its name is clicked.
+    onSelect: (area: SummitArea) => void;
     // Rows big enough to tap, for a phone.
     large?: boolean;
 }) {
@@ -108,7 +110,14 @@ export default function SummitAreas({bounds, large = false}: {
                     {areas.map((area) => (
                         <li key={area.id}>
                             <div className="flex items-center justify-between gap-2">
-                                <span className="truncate font-medium text-slate-100">{area.name}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => onSelect(area)}
+                                    title={`Show ${area.name} on the map`}
+                                    className={`min-w-0 truncate rounded text-left font-medium text-emerald-300 hover:text-emerald-200 hover:underline ${large ? 'min-h-11' : ''}`}
+                                >
+                                    {area.name}
+                                </button>
                                 <button
                                     type="button"
                                     onClick={() => void remove(area)}

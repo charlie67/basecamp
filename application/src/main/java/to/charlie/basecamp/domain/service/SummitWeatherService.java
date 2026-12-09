@@ -102,17 +102,24 @@ public class SummitWeatherService {
 						.toList();
 		final int utcOffsetSeconds = middleForecast.get("utc_offset_seconds") instanceof Number offset ? offset.intValue() : 0;
 
-		final List<SummitWeather> shown = withWeather.stream()
-						.map(summit -> summitWeather(summit, weather.get(cell(summit)).forecast(), model, times))
+		// Every summit, those without weather included, so the map keeps showing them.
+		final List<SummitWeather> shown = summits.stream()
+						.map(summit -> weather.containsKey(cell(summit))
+										? summitWeather(summit, weather.get(cell(summit)).forecast(), model, times)
+										: withoutWeather(summit))
 						.toList();
 		final Instant oldest = weather.values().stream().map(Weather::fetchedAt).min(Instant::compareTo).orElseThrow();
 		return new SummitWeatherResponse(model, oldest, utcOffsetSeconds, times, loaded.stale(),
 						summits.size() - withWeather.size(), shown);
 	}
 
-	private static SummitWeather summitWeather(final SummitEntity summit, final Map<String, Object> forecast,
-	                                           final String model, final List<Long> times) {
-		final SummitProfile.Series series = SummitProfile.at(forecast, model, summit.getElevation());
+	private SummitWeather summitWeather(final SummitEntity summit, final Map<String, Object> forecast,
+	                                    final String model, final List<Long> times) {
+		final SummitProfile.CloudRules rules = new SummitProfile.CloudRules(
+						properties.getFineModelArea().contains(summit.getLat(), summit.getLon())
+										? properties.getFineCloudHumidity() : properties.getCoarseCloudHumidity(),
+						properties.getRainCloudMm(), properties.getRainCloudHumidity());
+		final SummitProfile.Series series = SummitProfile.at(forecast, model, summit.getElevation(), rules);
 		// Every cell is asked for the same days, but each starts at its own midnight, so the
 		// hours are lined up by time rather than by position.
 		final Map<Long, Integer> index = new HashMap<>();
@@ -147,7 +154,18 @@ public class SummitWeatherService {
 						cloudHeight.apply(SummitProfile.Cloud::base),
 						cloud.stream().map(each -> each == null ? null : each.baseLower()).toList(),
 						cloudHeight.apply(SummitProfile.Cloud::topBelow),
-						cloudHeight.apply(SummitProfile.Cloud::checkedTo));
+						cloudHeight.apply(SummitProfile.Cloud::checkedTo),
+						cloud.stream().map(each -> each == null ? null : each.fromRain()).toList(),
+						forecast.get("elevation") instanceof Number ground ? ground.doubleValue() : null);
+	}
+
+	/** A summit with nothing to say about its weather: every list empty. */
+	private static SummitWeather withoutWeather(final SummitEntity summit) {
+		return new SummitWeather(
+						summit.getOsmId(), summit.getName(), summit.getLat(), summit.getLon(),
+						Math.round(summit.getElevation()), summit.isElevationEstimated(),
+						List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+						List.of(), null);
 	}
 
 	/**

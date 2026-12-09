@@ -4,3 +4,12 @@ html, body, #root {
     height: 100%;
     margin: 0;
 }
+
+/* Tailwind v4 leaves buttons with the default arrow, as browsers do. Every enabled
+   button here does something when clicked, so each shows the pointer. */
+@layer base {
+    button:not(:disabled),
+    [role='button']:not(:disabled) {
+        cursor: pointer;
+    }
+}

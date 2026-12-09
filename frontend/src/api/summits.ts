@@ -2,9 +2,8 @@ import { getAccessToken } from '../auth/token.ts';
 import { appConfig } from '../config.ts';
 import { AreaTooLargeError, RateLimitedError, type SunsetMapArea } from './sunset.ts';
 
-// One summit and its weather at its own height, hour by hour, in step with
-// SummitMap.times. Any value is null for an hour the model had nothing for.
-export interface Summit {
+// A summit without its weather, for the map to show while that is fetched.
+export interface SummitPeak {
   // The peak's OpenStreetMap node.
   id: number;
   // Null for the many small peaks OpenStreetMap has no name for.
@@ -15,6 +14,11 @@ export interface Summit {
   elevation: number;
   // Whether the height is the terrain's there, OpenStreetMap having none.
   elevation_estimated: boolean;
+}
+
+// One summit and its weather at its own height, hour by hour, in step with
+// SummitMap.times. Any value is null for an hour the model had nothing for.
+export interface Summit extends SummitPeak {
   // °C, the second with the wind chill.
   temperature: (number | null)[];
   feels_like: (number | null)[];
@@ -36,6 +40,12 @@ export interface Summit {
   cloud_top_below: (number | null)[];
   // Metres: how high the cloud was looked for, a few hundred above the summit.
   cloud_checked_to: (number | null)[];
+  // Whether the summit is taken to be in cloud for the rain falling on it rather
+  // than the air at its height, so the cloud's heights are unknown.
+  cloud_from_rain: (boolean | null)[];
+  // Metres: the average height of the forecast's grid square. A summit far above
+  // it is on a hill too small for the forecast to see. Null with no weather.
+  model_ground: number | null;
 }
 
 export interface SummitMap {
@@ -60,10 +70,22 @@ export interface SummitMap {
 export class PeaksUnavailableError extends Error {}
 
 /**
+ * The summits in an area without their weather: the same ones
+ * fetchSummitWeather gives, sooner, so the map can show them while it waits.
+ */
+export async function fetchSummits(area: SunsetMapArea, signal?: AbortSignal): Promise<SummitPeak[]> {
+  return getSummits<SummitPeak[]>('summits', area, signal);
+}
+
+/**
  * The summits in an area, each with the weather at its own height for the next
  * few days. Zoomed out, the backend shows the highest in each part of the view.
  */
 export async function fetchSummitWeather(area: SunsetMapArea, signal?: AbortSignal): Promise<SummitMap> {
+  return getSummits<SummitMap>('summits/weather', area, signal);
+}
+
+async function getSummits<T>(path: string, area: SunsetMapArea, signal?: AbortSignal): Promise<T> {
   const params = new URLSearchParams({
     south: String(area.south),
     west: String(area.west),
@@ -71,7 +93,7 @@ export async function fetchSummitWeather(area: SunsetMapArea, signal?: AbortSign
     east: String(area.east),
   });
   const token = getAccessToken();
-  const response = await fetch(`${appConfig.apiBase}/summits/weather?${params}`, {
+  const response = await fetch(`${appConfig.apiBase}/${path}?${params}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     signal,
   });

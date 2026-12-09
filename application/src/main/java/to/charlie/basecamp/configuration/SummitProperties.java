@@ -1,6 +1,8 @@
 package to.charlie.basecamp.configuration;
 
+import lombok.AllArgsConstructor;
 import lombok.Getter;
+import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
@@ -69,6 +71,43 @@ public class SummitProperties {
 	 * sees the hills themselves, and it carries on with its global one everywhere else.
 	 */
 	private String model = "ukmo_seamless";
+
+	/**
+	 * Where {@link #model} is fine enough to see the hills: the Met Office's 2km UK model, which
+	 * covers Britain and Ireland. Elsewhere it is the Met Office's global model, about 10km.
+	 */
+	private Bounds fineModelArea = new Bounds(49.5, -11.0, 61.0, 2.5);
+
+	/**
+	 * The relative humidity, %, at which the air at a summit's height counts as cloud above
+	 * freezing, where the forecast is fine enough to see the hills and where it is not. A coarse
+	 * model makes some of its grid square cloudy well short of saturating all of it.
+	 */
+	private double fineCloudHumidity = 95;
+	private double coarseCloudHumidity = 85;
+
+	/**
+	 * Rain, mm over the hour, from which a summit whose air is at least {@link #rainCloudHumidity}
+	 * humid is taken to be in the cloud the rain is falling from.
+	 */
+	private double rainCloudMm = 0.5;
+	private double rainCloudHumidity = 85;
+
+	/** An area, its edges in degrees. */
+	@Getter
+	@Setter
+	@NoArgsConstructor
+	@AllArgsConstructor
+	public static class Bounds {
+		private double south;
+		private double west;
+		private double north;
+		private double east;
+
+		public boolean contains(final double lat, final double lon) {
+			return lat >= south && lat <= north && lon >= west && lon <= east;
+		}
+	}
 
 	/** How many days are forecast, today included. */
 	private int forecastDays = 4;

@@ -151,12 +151,48 @@ class SummitProfileTest {
 		assertThat(cloud.baseLower()).isTrue();
 	}
 
+	/** Roys Peak as the Met Office's global model had it: 92% at the top, in heavy rain. */
+	@Test
+	void cloud_whenCoarseForecastAndHumidAboveItsThreshold_thenInCloud() {
+		final Map<String, Object> forecast = forecast(361, 8, 71, Map.of(
+						850, new double[]{1400, 2, 92, 40},
+						800, new double[]{1890, -1, 92, 50}));
+
+		assertThat(SummitProfile.at(forecast, MODEL, 1578).cloud().getFirst().inCloud()).isFalse();
+		assertThat(SummitProfile.at(forecast, MODEL, 1578, new SummitProfile.CloudRules(85, 0.5, 85))
+						.cloud().getFirst().inCloud()).isTrue();
+	}
+
+	@Test
+	void cloud_whenRainingAndNearlySaturated_thenInCloudFromTheRain() {
+		// 90% at the summit: short of cloud by the humidity alone, but in 2mm of rain.
+		final Map<String, Object> forecast = forecast(400, 5, 80, Map.of(
+						900, new double[]{1000, 4, 90, 40},
+						850, new double[]{1500, 1, 90, 60}), 2.0);
+
+		final SummitProfile.Cloud cloud = SummitProfile.at(forecast, MODEL, 1250).cloud().getFirst();
+
+		assertThat(cloud.inCloud()).isTrue();
+		assertThat(cloud.fromRain()).isTrue();
+		assertThat(cloud.base()).isNull();
+	}
+
+	@Test
+	void cloud_whenOnlyDrizzle_thenNotInCloudFromTheRain() {
+		final Map<String, Object> forecast = forecast(400, 5, 80, Map.of(
+						900, new double[]{1000, 4, 90, 40},
+						850, new double[]{1500, 1, 90, 60}), 0.2);
+
+		assertThat(SummitProfile.at(forecast, MODEL, 1250).cloud().getFirst().inCloud()).isFalse();
+	}
+
 	@Test
 	void cloudHumidity_whenBelowFreezing_thenLowerAsItGetsColder() {
-		assertThat(SummitProfile.cloudHumidity(5.0)).isEqualTo(95);
-		assertThat(SummitProfile.cloudHumidity(null)).isEqualTo(95);
-		assertThat(SummitProfile.cloudHumidity(-10.0)).isCloseTo(86.0, within(0.2));
-		assertThat(SummitProfile.cloudHumidity(-20.0)).isCloseTo(78.0, within(0.5));
+		assertThat(SummitProfile.cloudHumidity(5.0, 95)).isEqualTo(95);
+		assertThat(SummitProfile.cloudHumidity(null, 95)).isEqualTo(95);
+		assertThat(SummitProfile.cloudHumidity(-10.0, 95)).isCloseTo(86.0, within(0.2));
+		assertThat(SummitProfile.cloudHumidity(-20.0, 95)).isCloseTo(78.0, within(0.5));
+		assertThat(SummitProfile.cloudHumidity(-10.0, 85)).isCloseTo(77.0, within(0.2));
 	}
 
 	@Test
@@ -191,12 +227,19 @@ class SummitProfileTest {
 	/** The same with the ground's temperature and humidity given. */
 	private static Map<String, Object> forecast(final double ground, final double groundTemperature,
 	                                            final double groundHumidity, final Map<Integer, double[]> levels) {
+		return forecast(ground, groundTemperature, groundHumidity, levels, 0.4);
+	}
+
+	/** The same with the rain given, mm over the hour. */
+	private static Map<String, Object> forecast(final double ground, final double groundTemperature,
+	                                            final double groundHumidity, final Map<Integer, double[]> levels,
+	                                            final double rain) {
 		final Map<String, Object> hourly = new HashMap<>();
 		hourly.put("time", List.of(0L));
 		hourly.put("temperature_2m", List.of(groundTemperature));
 		hourly.put("relative_humidity_2m", List.of(groundHumidity));
 		hourly.put("wind_speed_10m", List.of(20.0));
-		hourly.put("precipitation", List.of(0.4));
+		hourly.put("precipitation", List.of(rain));
 		levels.forEach((level, values) -> {
 			hourly.put("geopotential_height_" + level + "hPa", List.of(values[0]));
 			hourly.put("temperature_" + level + "hPa", List.of(values[1]));

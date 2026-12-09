@@ -42,11 +42,21 @@ final class SummitProfile {
 	private SummitProfile() {}
 
 	/**
-	 * How saturated air must be to count as cloud, as relative humidity over water, which is how
-	 * the models give it. Above freezing that is all but saturated. Below it, cloud forms once the
-	 * air is saturated over ice, which is at a lower humidity over water the colder it gets.
+	 * When a summit counts as in the cloud.
+	 *
+	 * @param humidity     relative humidity over water, %, at which the air at the summit's height
+	 *                     counts as cloud above freezing, and its equivalent over ice below it.
+	 *                     A model whose grid is fine enough to see the hills makes cloud close
+	 *                     to saturation; a coarse one makes some of its grid square cloudy well
+	 *                     short of it, so a coarse forecast needs a lower figure
+	 * @param rainMm       mm over the hour from which rain is taken as falling from cloud that
+	 *                     takes in the summit, given {@code rainHumidity}
+	 * @param rainHumidity the humidity, %, alongside that rain
 	 */
-	private static final double CLOUD_SATURATION = 0.95;
+	record CloudRules(double humidity, double rainMm, double rainHumidity) {}
+
+	/** For a forecast fine enough to see the hills, such as the Met Office's 2km UK model. */
+	static final CloudRules FINE = new CloudRules(95, 0.5, 85);
 
 	/** The weather at a summit, hour by hour. Any value is null where the model had nothing for it. */
 	record Series(List<Long> times, List<Double> temperature, List<Double> humidity, List<Double> windSpeed,
@@ -65,8 +75,10 @@ final class SummitProfile {
 	 * @param topBelow  metres: the top of a layer of cloud below the summit, which then stands
 	 *                  above it; null where there is none
 	 * @param checkedTo metres: how high the profile goes, so how high "no cloud above" holds to
+	 * @param fromRain  whether the summit is taken to be in cloud for the rain falling on it rather
+	 *                  than for the air at its height, which then says nothing of the base
 	 */
-	record Cloud(boolean inCloud, Double base, boolean baseLower, Double topBelow, double checkedTo) {}
+	record Cloud(boolean inCloud, Double base, boolean baseLower, Double topBelow, double checkedTo, boolean fromRain) {}
 
 	/** One height of the profile, with how far its humidity is past what makes cloud there. */
 	private record Saturation(double height, double excess) {}
@@ -104,8 +116,13 @@ final class SummitProfile {
 		return levels.stream().allMatch(level -> column(hourly, "geopotential_height_" + level + "hPa", model) != null);
 	}
 
-	/** The summit's weather, hour by hour, from a forecast fetched with {@link #levelsAround} it. */
+	/** {@link #at(Map, String, double, CloudRules)} for a forecast fine enough to see the hills. */
 	static Series at(final Map<String, Object> forecast, final String model, final double height) {
+		return at(forecast, model, height, FINE);
+	}
+
+	/** The summit's weather, hour by hour, from a forecast fetched with {@link #levelsAround} it. */
+	static Series at(final Map<String, Object> forecast, final String model, final double height, final CloudRules rules) {
 		final Map<?, ?> hourly = forecast.get("hourly") instanceof Map<?, ?> map ? map : Map.of();
 		final List<?> times = column(hourly, "time", model);
 		if (times == null) {
@@ -126,26 +143,38 @@ final class SummitProfile {
 		final List<Cloud> cloud = new ArrayList<>(hours);
 		for (int hour = 0; hour < hours; hour++) {
 			hourTimes.add(((Number) times.get(hour)).longValue());
-			temperature.add(read(hourly, model, levels, ground, hour, height, "temperature_2m", "temperature",
-							(nearest, distance) -> nearest - LAPSE_RATE * distance));
-			humidity.add(read(hourly, model, levels, ground, hour, height, "relative_humidity_2m", "relative_humidity",
-							(nearest, distance) -> nearest));
+			final Double atSummit = read(hourly, model, levels, ground, hour, height, "temperature_2m", "temperature",
+							(nearest, distance) -> nearest - LAPSE_RATE * distance);
+			final Double summitHumidity = read(hourly, model, levels, ground, hour, height, "relative_humidity_2m",
+							"relative_humidity", (nearest, distance) -> nearest);
+			final Double rain = value(column(hourly, "precipitation", model), hour);
+			temperature.add(atSummit);
+			humidity.add(summitHumidity);
 			windSpeed.add(read(hourly, model, levels, ground, hour, height, "wind_speed_10m", "wind_speed",
 							(nearest, distance) -> nearest));
-			precipitation.add(value(column(hourly, "precipitation", model), hour));
-			cloud.add(cloud(hourly, model, levels, ground, hour, height));
+			precipitation.add(rain);
+
+			Cloud each = cloud(hourly, model, levels, ground, hour, height, rules);
+			// Steady rain falls from cloud overhead, and with the air at the summit close to
+			// saturated, the summit is all but certainly in it, whatever the profile says. The
+			// profile's own heights for the cloud then mean nothing.
+			if (each != null && !each.inCloud() && rain != null && rain >= rules.rainMm()
+							&& summitHumidity != null && summitHumidity >= cloudHumidity(atSummit, rules.rainHumidity())) {
+				each = new Cloud(true, null, false, null, each.checkedTo(), true);
+			}
+			cloud.add(each);
 		}
 		return new Series(hourTimes, temperature, humidity, windSpeed, precipitation, cloud);
 	}
 
 	/** The cloud around the summit in one hour, or null where the model had no humidity for it. */
 	private static Cloud cloud(final Map<?, ?> hourly, final String model, final List<Integer> levels, final Double ground,
-	                           final int hour, final double height) {
+	                           final int hour, final double height, final CloudRules rules) {
 		final NavigableMap<Double, Saturation> profile = new TreeMap<>();
 		final Double groundHumidity = value(column(hourly, "relative_humidity_2m", model), hour);
 		if (ground != null && groundHumidity != null) {
 			profile.put(ground, new Saturation(ground,
-							groundHumidity - cloudHumidity(value(column(hourly, "temperature_2m", model), hour))));
+							groundHumidity - cloudHumidity(value(column(hourly, "temperature_2m", model), hour), rules.humidity())));
 		}
 		for (final int level : levels) {
 			final Double levelHeight = value(column(hourly, "geopotential_height_" + level + "hPa", model), hour);
@@ -155,7 +184,7 @@ final class SummitProfile {
 				continue;
 			}
 			final Double temperature = value(column(hourly, "temperature_" + level + "hPa", model), hour);
-			profile.put(levelHeight, new Saturation(levelHeight, humidity - cloudHumidity(temperature)));
+			profile.put(levelHeight, new Saturation(levelHeight, humidity - cloudHumidity(temperature, rules.humidity())));
 		}
 		if (profile.isEmpty()) {
 			return null;
@@ -201,24 +230,27 @@ final class SummitProfile {
 				// Saturated at the bottom of a profile that starts above the summit puts the summit
 				// in cloud whose base is somewhere below it.
 				final double inCloudBase = Math.min(layer.base(), height);
-				return new Cloud(true, inCloudBase, inCloudBase <= bottom, null, checkedTo);
+				return new Cloud(true, inCloudBase, inCloudBase <= bottom, null, checkedTo, false);
 			}
-			return new Cloud(false, layer.base(), layer.base() <= bottom, topBelow, checkedTo);
+			return new Cloud(false, layer.base(), layer.base() <= bottom, topBelow, checkedTo, false);
 		}
-		return new Cloud(false, null, false, topBelow, checkedTo);
+		return new Cloud(false, null, false, topBelow, checkedTo, false);
 	}
 
 	/**
-	 * The relative humidity over water at which air at this temperature holds cloud: a little short
-	 * of saturation over water above freezing, and over ice below it, by the Magnus formulae.
+	 * The relative humidity over water at which air at this temperature counts as cloud: the
+	 * figure given above freezing, and below it the same share of saturation over ice, which is
+	 * at a lower humidity over water the colder it gets, by the Magnus formulae.
+	 *
+	 * @param aboveFreezing the figure above freezing, %
 	 */
-	static double cloudHumidity(final Double temperature) {
+	static double cloudHumidity(final Double temperature, final double aboveFreezing) {
 		if (temperature == null || temperature >= 0) {
-			return CLOUD_SATURATION * 100;
+			return aboveFreezing;
 		}
 		final double overWater = Math.exp(17.62 * temperature / (243.12 + temperature));
 		final double overIce = Math.exp(22.46 * temperature / (272.62 + temperature));
-		return CLOUD_SATURATION * 100 * overIce / overWater;
+		return aboveFreezing * overIce / overWater;
 	}
 
 

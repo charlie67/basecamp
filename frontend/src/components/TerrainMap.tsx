@@ -509,6 +509,8 @@ export default function TerrainMap({
   useEffect(() => {
     if (!map || !focus) return;
     const height = map.getContainer().clientHeight;
+    const top = focus.top ?? 0;
+    const padding = focus.padding ?? focusPadding;
     map.fitBounds(
       [
         [focus.west, focus.south],
@@ -516,10 +518,10 @@ export default function TerrainMap({
       ],
       {
         padding: {
-          top: focus.top + focusPadding,
-          bottom: Math.max(height - (focus.top + focus.height), 0) + focusPadding,
-          left: focusPadding,
-          right: focusPadding,
+          top: top + padding,
+          bottom: Math.max(height - (top + (focus.height ?? height)), 0) + padding,
+          left: padding,
+          right: padding,
         },
         maxZoom: focusMaxZoom - LEAFLET_ZOOM_OFFSET,
         // Keeps the tilt: fitBounds would otherwise look straight down.

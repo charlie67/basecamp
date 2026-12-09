@@ -1,5 +1,5 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
-import {MapView, TOOLBAR_BUTTON, type MapMarker} from './MapPage.tsx';
+import {useCallback, useEffect, useMemo, useState, type ReactNode} from 'react';
+import {MapView, TOOLBAR_BUTTON, type MapFocus, type MapMarker} from './MapPage.tsx';
 import BottomSheet from '../components/BottomSheet.tsx';
 import SummitAreas from '../components/SummitAreas.tsx';
 import {ChevronLeftIcon, ChevronRightIcon, CloseIcon, MountainIcon, SpinnerIcon} from '../components/icons.tsx';
@@ -7,10 +7,11 @@ import {useIsMobile} from '../lib/useIsMobile.ts';
 import {useWorkoutStore} from '../store/workoutStore.ts';
 import {AreaTooLargeError} from '../api/sunset.ts';
 import type {MapBounds} from '../api/workouts.ts';
-import {fetchSummitWeather, type Summit, type SummitMap} from '../api/summits.ts';
+import {fetchSummits, fetchSummitWeather, type Summit, type SummitArea, type SummitMap, type SummitPeak} from '../api/summits.ts';
 import {
     CLOUD_COLOR,
     CLOUD_LABEL,
+    coarseTerrainNote,
     conditionsAt,
     describeCloud,
     formatDayName,
@@ -23,6 +24,7 @@ import {
     localDay,
     markerHtml,
     markerTitle,
+    pendingMarkerHtml,
     summitName,
     type Cloud,
     type Conditions,
@@ -130,9 +132,10 @@ function TimeControls({map, hour, onHour}: {map: SummitMap; hour: number; onHour
 }
 
 /** How the summits are doing, or how many of those in view are clear and dry. */
-function statusNote(map: SummitMap | null, status: Status, clearCount: number): string | null {
+function statusNote(map: SummitMap | null, status: Status, clearCount: number, summitsShown: boolean): string | null {
     if (status.state === 'error' || status.state === 'too-wide') return status.message;
-    if (!map) return status.state === 'loading' ? 'Loading summits…' : null;
+    // The summits can be in, and on the map, ahead of their weather.
+    if (!map) return status.state === 'loading' ? (summitsShown ? 'Loading the weather…' : 'Loading summits…') : null;
     if (map.summits.length === 0) return 'No summits in view.';
     const updating = status.state === 'loading' ? ' · updating…' : '';
     return `${clearCount} of ${map.summits.length} summits clear and dry${updating}`;
@@ -170,7 +173,7 @@ const NOTE_COLOR: Record<Status['state'], string> = {
 };
 
 /** The desktop's floating card: the switch, the time, the key and the filter. */
-function Legend({enabled, onToggle, map, hour, onHour, status, clearOnly, onClearOnly, clearCount, onAreas}: {
+function Legend({enabled, onToggle, map, hour, onHour, status, clearOnly, onClearOnly, clearCount, summitsShown, onAreas}: {
     enabled: boolean;
     onToggle: () => void;
     map: SummitMap | null;
@@ -180,9 +183,10 @@ function Legend({enabled, onToggle, map, hour, onHour, status, clearOnly, onClea
     clearOnly: boolean;
     onClearOnly: () => void;
     clearCount: number;
+    summitsShown: boolean;
     onAreas: () => void;
 }) {
-    const note = statusNote(map, status, clearCount);
+    const note = statusNote(map, status, clearCount, summitsShown);
     return (
         <div className="pointer-events-auto w-72 max-w-full flex-none rounded-lg border border-slate-700 bg-slate-900/90 p-3 text-sm text-slate-300 shadow-lg backdrop-blur">
             <label className="flex cursor-pointer items-center justify-between gap-2">
@@ -219,7 +223,11 @@ function Legend({enabled, onToggle, map, hour, onHour, status, clearOnly, onClea
 }
 
 /** The saved areas, in the desktop's left-hand column. */
-function AreasPanel({bounds, onClose}: {bounds: MapBounds | null; onClose: () => void}) {
+function AreasPanel({bounds, onSelect, onClose}: {
+    bounds: MapBounds | null;
+    onSelect: (area: SummitArea) => void;
+    onClose: () => void;
+}) {
     return (
         <div className="pointer-events-auto min-h-0 w-[26rem] max-w-full overflow-y-auto rounded-lg border border-slate-700 bg-slate-900/90 p-4 shadow-lg backdrop-blur">
             <div className="flex items-start justify-between gap-2">
@@ -229,10 +237,28 @@ function AreasPanel({bounds, onClose}: {bounds: MapBounds | null; onClose: () =>
                 </button>
             </div>
             <div className="mt-2">
-                <SummitAreas bounds={bounds}/>
+                <SummitAreas bounds={bounds} onSelect={onSelect}/>
             </div>
         </div>
     );
+}
+
+// How far in from its edges a saved area is fitted, as a fraction of it. It was
+// saved as a whole view, so fitted exactly it can fall a hair short of fitting
+// at the zoom it was saved at, and the map would zoom out a level to make room.
+const AREA_INSET = 0.02;
+
+/** Where to put the map to show a saved area: just as it was when it was saved. */
+function areaFocus(area: SummitArea): MapFocus {
+    const latInset = (area.north - area.south) * AREA_INSET;
+    const lonInset = (area.east - area.west) * AREA_INSET;
+    return {
+        south: area.south + latInset,
+        west: area.west + lonInset,
+        north: area.north - latInset,
+        east: area.east - lonInset,
+        padding: 0,
+    };
 }
 
 function Reading({label, value}: {label: string; value: string}) {
@@ -269,6 +295,7 @@ function SummitDetail({summit, map, hour, onHour}: {
 }) {
     const now = conditionsAt(summit, hour);
     const day = groupByDay(map.times, map.utc_offset_seconds).find((each) => each.hours.includes(hour));
+    const coarse = coarseTerrainNote(summit);
 
     return (
         <div className="text-sm text-slate-300">
@@ -281,6 +308,7 @@ function SummitDetail({summit, map, hour, onHour}: {
             <div className="mt-2">
                 <CloudBadge summit={summit} conditions={now}/>
             </div>
+            {coarse && <p className="mt-2 rounded bg-amber-950/60 px-2 py-1.5 text-xs text-amber-300">{coarse}</p>}
             <div className="mt-3 grid grid-cols-4 gap-2">
                 <Reading label="Temp" value={formatTemperature(now.temperature)}/>
                 <Reading label="Feels like" value={formatTemperature(now.feelsLike)}/>
@@ -334,11 +362,25 @@ function SummitDetail({summit, map, hour, onHour}: {
     );
 }
 
-function SummitPanel({summit, map, hour, onHour, onClose}: {
-    summit: Summit;
-    map: SummitMap;
-    hour: number;
-    onHour: (time: number) => void;
+/** A summit whose weather is not in: its height, and why there is nothing more. */
+function PendingDetail({summit, loading}: {summit: SummitPeak; loading: boolean}) {
+    return (
+        <div className="text-sm text-slate-300">
+            <p className="text-xs text-slate-400">
+                {formatHeight(summit)}
+                {summit.elevation_estimated && ' (from terrain data)'}
+            </p>
+            <p className="mt-3 flex items-center gap-2 text-slate-400">
+                {loading && <SpinnerIcon className="h-4 w-4 animate-spin"/>}
+                {loading ? 'Loading the weather…' : 'No weather for this summit right now. It will be tried again shortly.'}
+            </p>
+        </div>
+    );
+}
+
+function SummitPanel({summit, children, onClose}: {
+    summit: SummitPeak;
+    children: ReactNode;
     onClose: () => void;
 }) {
     return (
@@ -349,7 +391,7 @@ function SummitPanel({summit, map, hour, onHour, onClose}: {
                     <CloseIcon className="h-4 w-4"/>
                 </button>
             </div>
-            <SummitDetail summit={summit} map={map} hour={hour} onHour={onHour}/>
+            {children}
         </div>
     );
 }
@@ -443,7 +485,11 @@ export default function WeatherPage() {
     const mobile = useIsMobile();
     const [enabled, setEnabled] = useState(() => localStorage.getItem(LAYER_STORAGE_KEY) !== 'false');
     const [clearOnly, setClearOnly] = useState(() => localStorage.getItem(CLEAR_ONLY_STORAGE_KEY) === 'true');
+    // The weather, and the summits to show: the latest list either request has
+    // brought, the summits alone arriving first so they can be shown while the
+    // weather is fetched.
     const [map, setMap] = useState<SummitMap | null>(null);
+    const [summits, setSummits] = useState<SummitPeak[] | null>(null);
     const [status, setStatus] = useState<Status>({state: 'idle'});
     // Unix seconds of the hour picked, held as a time rather than a position so
     // it stays put when a new answer starts an hour later. Null for the current hour.
@@ -452,10 +498,27 @@ export default function WeatherPage() {
     const [sheet, setSheet] = useState<'time' | 'areas' | null>(null);
     // The desktop's saved areas panel, which shares the left-hand column with a summit's forecast.
     const [areasOpen, setAreasOpen] = useState(false);
+    // A saved area to take the map to, replaced on every click so that clicking
+    // the same one again after moving away goes back there.
+    const [focus, setFocus] = useState<MapFocus | null>(null);
+    const showArea = useCallback((area: SummitArea) => setFocus(areaFocus(area)), []);
     // Bumped to ask again a while after a request has failed.
     const [retry, setRetry] = useState(0);
     // What the map shows, as every map page publishes it for the workout search.
     const bounds = useWorkoutStore((state) => state.bounds);
+
+    // The summits alone, which come back sooner than their weather. Its failures
+    // are the weather's too, which reports them.
+    useEffect(() => {
+        if (!enabled || !bounds) return;
+        if (!(bounds.min_lat < bounds.max_lat) || !(bounds.min_lon < bounds.max_lon)) return;
+
+        const controller = new AbortController();
+        fetchSummits({south: bounds.min_lat, west: bounds.min_lon, north: bounds.max_lat, east: bounds.max_lon}, controller.signal)
+            .then(setSummits)
+            .catch(() => undefined);
+        return () => controller.abort();
+    }, [enabled, bounds, retry]);
 
     // Asked for again on every move. The summits already on the map stay until
     // the new ones land, and the backend answers from its cache where views overlap.
@@ -472,6 +535,7 @@ export default function WeatherPage() {
         )
             .then((next) => {
                 setMap(next);
+                setSummits(next.summits);
                 setStatus({state: 'idle'});
             })
             .catch((error: unknown) => {
@@ -480,6 +544,7 @@ export default function WeatherPage() {
                 if (error instanceof AreaTooLargeError) {
                     // Summits from a fraction of what is in view would only mislead.
                     setMap(null);
+                    setSummits(null);
                     setStatus({state: 'too-wide', message: error.message});
                     return;
                 }
@@ -503,39 +568,61 @@ export default function WeatherPage() {
 
     const hour = hourIndex(map, pickedTime);
     const shownMap = enabled ? map : null;
-    const selected = shownMap?.summits.find((summit) => summit.id === selectedId) ?? null;
+    const shownSummits = enabled ? summits : null;
+    const loadingWeather = status.state === 'loading';
+    // Each summit's weather, from the latest that came in. A summit new to the
+    // view, or one with no weather to be had, has none.
+    const weatherById = useMemo(() => {
+        const byId = new Map<number, Summit>();
+        if (shownMap && shownMap.times.length > 0) {
+            shownMap.summits.filter((summit) => summit.temperature.length > 0).forEach((summit) => byId.set(summit.id, summit));
+        }
+        return byId;
+    }, [shownMap]);
+    const selected = shownSummits?.find((summit) => summit.id === selectedId) ?? null;
+    const selectedWeather = selected ? weatherById.get(selected.id) ?? null : null;
 
     // Memoised, as the maps redraw their markers whenever they are handed new ones.
     const markers = useMemo<MapMarker[]>(() => {
-        if (!shownMap || shownMap.times.length === 0) return [];
-        return shownMap.summits.map((summit) => {
-            const conditions = conditionsAt(summit, hour);
+        if (!shownSummits) return [];
+        return shownSummits.map((summit) => {
+            const weather = weatherById.get(summit.id);
+            const marker = {id: String(summit.id), lat: summit.lat, lng: summit.lon};
+            if (!weather) {
+                return {
+                    ...marker,
+                    html: pendingMarkerHtml(loadingWeather ? 'loading' : 'none', {selected: summit.id === selectedId}),
+                    title: `${summitName(summit)}, ${formatHeight(summit)} · ${loadingWeather ? 'Loading the weather' : 'No weather right now'}`,
+                };
+            }
+            const conditions = conditionsAt(weather, hour);
             return {
-                id: String(summit.id),
-                lat: summit.lat,
-                lng: summit.lon,
+                ...marker,
                 html: markerHtml(conditions, {
                     selected: summit.id === selectedId,
                     dimmed: clearOnly && !isClearAndDry(conditions),
                 }),
-                title: markerTitle(summit, conditions),
+                title: markerTitle(weather, conditions),
             };
         });
-    }, [shownMap, hour, selectedId, clearOnly]);
+    }, [shownSummits, weatherById, loadingWeather, hour, selectedId, clearOnly]);
 
     const onMarker = useCallback((id: string) => {
         setAreasOpen(false);
         setSelectedId(Number(id));
     }, []);
-    const clearCount = shownMap
-        ? shownMap.summits.filter((summit) => isClearAndDry(conditionsAt(summit, hour))).length
-        : 0;
+    const clearCount = [...weatherById.values()].filter((summit) => isClearAndDry(conditionsAt(summit, hour))).length;
+    // What a summit's panel shows: its forecast, or why there is none yet.
+    const selectedBody = selected && (selectedWeather && shownMap
+        ? <SummitDetail summit={selectedWeather} map={shownMap} hour={hour} onHour={setPickedTime}/>
+        : <PendingDetail summit={selected} loading={loadingWeather}/>);
 
     if (mobile) {
-        const note = statusNote(shownMap, status, clearCount);
+        const note = statusNote(shownMap, status, clearCount, (shownSummits?.length ?? 0) > 0);
         return (
             <MapView
                 tracks={false}
+                focus={focus}
                 markers={markers}
                 onMarker={onMarker}
                 toolbar={
@@ -581,13 +668,21 @@ export default function WeatherPage() {
                 {sheet === 'areas' && (
                     <BottomSheet title="Saved areas" onClose={() => setSheet(null)}>
                         <div className="mt-2">
-                            <SummitAreas bounds={bounds} large/>
+                            <SummitAreas
+                                bounds={bounds}
+                                large
+                                // The sheet covers the map, so it goes, to show where it went.
+                                onSelect={(area) => {
+                                    setSheet(null);
+                                    showArea(area);
+                                }}
+                            />
                         </div>
                     </BottomSheet>
                 )}
-                {selected && shownMap && (
+                {selected && (
                     <BottomSheet title={summitName(selected)} onClose={() => setSelectedId(null)}>
-                        <SummitDetail summit={selected} map={shownMap} hour={hour} onHour={setPickedTime}/>
+                        {selectedBody}
                     </BottomSheet>
                 )}
             </MapView>
@@ -595,7 +690,7 @@ export default function WeatherPage() {
     }
 
     return (
-        <MapView tracks={false} markers={markers} onMarker={onMarker}>
+        <MapView tracks={false} focus={focus} markers={markers} onMarker={onMarker}>
             {/* One column down the left, so a summit's forecast takes the room the
                 legend leaves rather than covering it. Clicks fall through the gaps. */}
             <div className="pointer-events-none absolute bottom-3 left-3 top-3 z-[1000] flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2">
@@ -609,20 +704,17 @@ export default function WeatherPage() {
                     clearOnly={clearOnly}
                     onClearOnly={toggleClearOnly}
                     clearCount={clearCount}
+                    summitsShown={(shownSummits?.length ?? 0) > 0}
                     onAreas={() => {
                         setSelectedId(null);
                         setAreasOpen(true);
                     }}
                 />
-                {areasOpen && <AreasPanel bounds={bounds} onClose={() => setAreasOpen(false)}/>}
-                {!areasOpen && selected && shownMap && (
-                    <SummitPanel
-                        summit={selected}
-                        map={shownMap}
-                        hour={hour}
-                        onHour={setPickedTime}
-                        onClose={() => setSelectedId(null)}
-                    />
+                {areasOpen && <AreasPanel bounds={bounds} onSelect={showArea} onClose={() => setAreasOpen(false)}/>}
+                {!areasOpen && selected && (
+                    <SummitPanel summit={selected} onClose={() => setSelectedId(null)}>
+                        {selectedBody}
+                    </SummitPanel>
                 )}
             </div>
         </MapView>

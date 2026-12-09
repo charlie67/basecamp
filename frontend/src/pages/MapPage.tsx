@@ -518,9 +518,12 @@ export interface MapFocus {
     west: number;
     north: number;
     east: number;
-    // Pixels from the top of the map to the top of the uncovered strip, and how tall it is.
-    top: number;
-    height: number;
+    // Pixels from the top of the map to the top of the uncovered strip, and how
+    // tall it is. Left out, the whole map.
+    top?: number;
+    height?: number;
+    // Room left around the ground, in pixels. Left out, FOCUS_PADDING.
+    padding?: number;
 }
 
 // Room left around the ground, so a track does not run right up to the edges.
@@ -533,10 +536,12 @@ function FocusLayer({projection, focus}: {projection: Projection; focus: MapFocu
 
     useEffect(() => {
         if (!focus) return;
-        const below = Math.max(map.getSize().y - (focus.top + focus.height), 0);
+        const top = focus.top ?? 0;
+        const below = Math.max(map.getSize().y - (top + (focus.height ?? map.getSize().y)), 0);
+        const padding = focus.padding ?? FOCUS_PADDING;
         map.fitBounds([[focus.south, focus.west], [focus.north, focus.east]], {
-            paddingTopLeft: [FOCUS_PADDING, focus.top + FOCUS_PADDING],
-            paddingBottomRight: [FOCUS_PADDING, below + FOCUS_PADDING],
+            paddingTopLeft: [padding, top + padding],
+            paddingBottomRight: [padding, below + padding],
             maxZoom: convertZoom(FOCUS_MAX_ZOOM, 'web', projection, (focus.south + focus.north) / 2),
         });
     }, [map, focus, projection]);

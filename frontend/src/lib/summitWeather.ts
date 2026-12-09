@@ -1,4 +1,4 @@
-import type { Summit } from '../api/summits.ts';
+import type { Summit, SummitPeak } from '../api/summits.ts';
 
 // How far above a summit the cloud base can be and still count as close: near
 // enough that the top may be in and out of it, given how roughly a forecast
@@ -20,6 +20,7 @@ export interface Conditions {
   cloudBaseLower: boolean;
   cloudTopBelow: number | null;
   cloudCheckedTo: number | null;
+  cloudFromRain: boolean;
   precipitation: Precipitation | null;
   temperature: number | null;
   feelsLike: number | null;
@@ -72,6 +73,7 @@ export function conditionsAt(summit: Summit, hour: number): Conditions {
     cloudBaseLower: summit.cloud_base_lower[hour] ?? false,
     cloudTopBelow: summit.cloud_top_below[hour] ?? null,
     cloudCheckedTo: summit.cloud_checked_to[hour] ?? null,
+    cloudFromRain: summit.cloud_from_rain[hour] ?? false,
     precipitation,
     temperature,
     feelsLike: summit.feels_like[hour] ?? null,
@@ -86,11 +88,11 @@ export function isClearAndDry(conditions: Conditions): boolean {
   return conditions.cloud === 'clear' && conditions.precipitation === 'dry';
 }
 
-export function summitName(summit: Summit): string {
+export function summitName(summit: SummitPeak): string {
   return summit.name ?? 'Unnamed peak';
 }
 
-export function formatHeight(summit: Summit): string {
+export function formatHeight(summit: SummitPeak): string {
   return `${summit.elevation_estimated ? '≈' : ''}${Math.round(summit.elevation).toLocaleString()} m`;
 }
 
@@ -112,8 +114,10 @@ function formatCloudHeight(metres: number): string {
  * abbreviates the wording.
  */
 export function describeCloud(summit: Summit, conditions: Conditions, short = false): string | null {
-  const { cloud, cloudBase, cloudBaseLower, cloudTopBelow, cloudCheckedTo } = conditions;
+  const { cloud, cloudBase, cloudBaseLower, cloudTopBelow, cloudCheckedTo, cloudFromRain } = conditions;
   if (cloud === null) return null;
+  // Called from the rain falling on it, which says nothing of where the cloud starts.
+  if (cloud === 'in' && cloudFromRain) return short ? 'In (rain)' : 'In cloud, going by the rain';
   // Where the cloud reaches the ground of the forecast's grid cell, it can say
   // no more than that the base is there or lower.
   const base = (metres: number) =>
@@ -168,6 +172,50 @@ export function markerHtml(conditions: Conditions, options: { selected: boolean;
     `<svg viewBox="0 0 12 10" width="12" height="10" aria-hidden="true"><path d="M6 0 12 10H0z" fill="${color}"/></svg>` +
     `<span>${formatTemperature(conditions.temperature)}</span>${icon}` +
     `</div></div>`
+  );
+}
+
+const SPINNER_SVG =
+  '<svg class="animate-spin" viewBox="0 0 24 24" width="12" height="12" fill="none" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="9" stroke="#64748b" stroke-width="3"/>' +
+  '<path d="M21 12a9 9 0 0 0-9-9" stroke="#e2e8f0" stroke-width="3" stroke-linecap="round"/></svg>';
+
+/**
+ * The marker for a summit whose weather is not in: laid out as markerHtml's, so
+ * it fills in where it stands, with a spinner while the weather is on its way
+ * and a dash where there is none to be had.
+ */
+export function pendingMarkerHtml(state: 'loading' | 'none', options: { selected: boolean }): string {
+  const ring = options.selected ? 'box-shadow:0 0 0 2px #f8fafc;' : '';
+  const inner = state === 'loading' ? SPINNER_SVG : '<span style="color:#94a3b8;">–</span>';
+  return (
+    `<div style="position:absolute;left:0;top:0;cursor:pointer;">` +
+    `<div style="position:absolute;left:-4px;top:-4px;width:8px;height:8px;border-radius:9999px;` +
+    `background:${UNKNOWN_COLOR};border:1.5px solid #0f172a;box-sizing:border-box;"></div>` +
+    `<div style="position:absolute;left:0;bottom:7px;transform:translateX(-50%);` +
+    `display:flex;align-items:center;gap:3px;white-space:nowrap;padding:2px 6px 2px 4px;min-height:20px;box-sizing:border-box;` +
+    `border-radius:9999px;background:rgba(15,23,42,0.88);border:2px solid ${UNKNOWN_COLOR};${ring}` +
+    `font:600 12px/16px ui-sans-serif,system-ui,sans-serif;color:#f1f5f9;">` +
+    `<svg viewBox="0 0 12 10" width="12" height="10" aria-hidden="true"><path d="M6 0 12 10H0z" fill="${UNKNOWN_COLOR}"/></svg>` +
+    `${inner}</div></div>`
+  );
+}
+
+// How far above the forecast's own ground a summit can stand before the forecast
+// is too coarse to see its hill. Below that the difference is the lie of the land.
+const COARSE_TERRAIN_M = 500;
+
+/**
+ * A warning for a summit on a hill the forecast is too coarse to see: there is
+ * no such hill in the model to push air up into cloud, so the forecast says too
+ * little of the cloud on it. Null where the forecast sees it well enough.
+ */
+export function coarseTerrainNote(summit: Summit): string | null {
+  if (summit.model_ground === null || summit.elevation - summit.model_ground <= COARSE_TERRAIN_M) return null;
+  return (
+    `The forecast's ground here averages ${(Math.round(summit.model_ground / 10) * 10).toLocaleString()} m, ` +
+    `${(Math.round((summit.elevation - summit.model_ground) / 10) * 10).toLocaleString()} m below the summit, ` +
+    'so it is too coarse to see this hill and likely understates the cloud on it.'
   );
 }
 

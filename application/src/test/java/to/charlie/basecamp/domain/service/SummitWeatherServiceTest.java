@@ -193,14 +193,16 @@ class SummitWeatherServiceTest {
 	}
 
 	@Test
-	void getMap_whenFetchingFailsForACellWithNothingCached_thenItsSummitsAreLeftOutAndCounted() {
+	void getMap_whenFetchingFailsForACellWithNothingCached_thenItsSummitsHaveNoWeatherAndAreCounted() {
 		inView(summit(1, 53.0685, -4.0763, "Snowdon", 1085.0), summit(2, 54.4541, -3.2117, "Scafell Pike", 978.0));
 		cached(53.05, -4.1, Duration.ofHours(5));
 		when(client.getProfiles(anyList(), eq(MODEL), anyList(), anyInt())).thenThrow(new ResourceAccessException("timed out"));
 
 		final SummitWeatherResponse map = service.getMap(53.0, -4.2, 54.5, -3.1);
 
-		assertThat(map.summits()).extracting(SummitWeather::name).containsExactly("Snowdon");
+		assertThat(map.summits()).extracting(SummitWeather::name).containsExactly("Snowdon", "Scafell Pike");
+		assertThat(map.summits().get(0).temperature()).isNotEmpty();
+		assertThat(map.summits().get(1).temperature()).isEmpty();
 		assertThat(map.unavailable()).isEqualTo(1);
 		assertThat(map.stale()).isTrue();
 	}
