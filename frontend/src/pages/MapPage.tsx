@@ -1,8 +1,8 @@
-import {lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import proj4 from 'proj4';
 import 'proj4leaflet';
 import L from 'leaflet';
-import {MapContainer, TileLayer, Pane, Polyline, Circle, CircleMarker, ZoomControl, useMap, useMapEvent} from 'react-leaflet';
+import {MapContainer, TileLayer, Pane, Polyline, Circle, CircleMarker, Marker, ZoomControl, useMap, useMapEvent} from 'react-leaflet';
 import {appConfig} from '../config.ts';
 import {renewIfExpired, useAccessToken} from '../auth/token.ts';
 import type {Workout} from '../api/workouts.ts';
@@ -827,6 +827,39 @@ function PickLayer({picked, onPick}: {picked: PickedPoint | null; onPick: (lat: 
     );
 }
 
+/**
+ * Something to mark at a point, drawn as HTML so the 2D and 3D maps can share
+ * it. The map gives it a zero-sized box at the point, which it overflows.
+ */
+export interface MapMarker {
+    id: string;
+    lat: number;
+    lng: number;
+    html: string;
+    // Said on hover and to a screen reader.
+    title: string;
+}
+
+function MarkerItem({marker, onSelect}: {marker: MapMarker; onSelect?: (id: string) => void}) {
+    // A new icon only when the marker looks different, as Leaflet rebuilds the
+    // element whenever it is handed one.
+    const icon = useMemo(
+        () => L.divIcon({html: marker.html, className: '', iconSize: [0, 0]}),
+        [marker.html],
+    );
+    return (
+        <Marker
+            position={[marker.lat, marker.lng]}
+            icon={icon}
+            title={marker.title}
+            alt={marker.title}
+            // Not passed on to the map, which would take the click for its own.
+            bubblingMouseEvents={false}
+            eventHandlers={{click: () => onSelect?.(marker.id)}}
+        />
+    );
+}
+
 interface MapViewProps {
     // Whether the workout tracks are drawn over the map.
     tracks: boolean;
@@ -845,13 +878,16 @@ interface MapViewProps {
     toolbar?: ReactNode;
     // Ground to fit into view whenever a new one is given.
     focus?: MapFocus | null;
+    // Things marked on the map, over everything else, and what to do when one is clicked.
+    markers?: MapMarker[];
+    onMarker?: (id: string) => void;
 }
 
 /**
  * The map itself: the base layers, the 2D and 3D views and the saved viewport,
  * shared by every page that shows one.
  */
-export function MapView({tracks, picked = null, onPick, field = null, children, toolbar, focus = null}: MapViewProps) {
+export function MapView({tracks, picked = null, onPick, field = null, children, toolbar, focus = null, markers, onMarker}: MapViewProps) {
     const mobile = useIsMobile();
     const [ready, setReady] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
@@ -997,6 +1033,8 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         flyTo={flyTo}
                         onFlown={onFlown}
                         focus={focus}
+                        markers={markers}
+                        onMarker={onMarker}
                         focusMaxZoom={FOCUS_MAX_ZOOM}
                         focusPadding={FOCUS_PADDING}
                         compactControls={mobile}
@@ -1031,6 +1069,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     {field && <ScoreFieldLayer field={field}/>}
                     <LocateLayer projection={layer.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
                     <FocusLayer projection={layer.projection} focus={focus}/>
+                    {markers?.map((marker) => <MarkerItem key={marker.id} marker={marker} onSelect={onMarker}/>)}
                     <TileLayer
                         key={layer.name}
                         url={tileUrl(layer, accessToken)}
