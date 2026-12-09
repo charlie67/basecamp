@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AttributionControl, Map as MapLibreMap, NavigationControl, setWorkerUrl, type ErrorEvent, type GeoJSONSource, type ImageSource } from 'maplibre-gl';
+import { AttributionControl, Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl, type ErrorEvent, type GeoJSONSource, type ImageSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
 import { appConfig } from '../config.ts';
@@ -9,7 +9,7 @@ import { fieldImage, type ScoreField } from '../lib/scoreField.ts';
 import { trackColor } from '../lib/trackColor.ts';
 import { useWorkoutStore } from '../store/workoutStore.ts';
 import type { Located } from '../store/locationStore.ts';
-import type { FlyTo, MapFocus } from '../pages/MapPage.tsx';
+import type { FlyTo, MapFocus, MapMarker } from '../pages/MapPage.tsx';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 // MapLibre finds its worker relative to its own module by default, which is not
@@ -168,6 +168,9 @@ interface TerrainMapProps {
   flyTo?: FlyTo | null;
   onFlown?: () => void;
   focus?: MapFocus | null;
+  // Things marked on the map, as the 2D map takes them.
+  markers?: MapMarker[];
+  onMarker?: (id: string) => void;
   focusMaxZoom?: number;
   focusPadding?: number;
   // On a phone the page's toolbar has the bottom edge, so the compass and zoom
@@ -198,6 +201,8 @@ export default function TerrainMap({
   flyTo = null,
   onFlown,
   focus = null,
+  markers,
+  onMarker,
   focusMaxZoom = 16,
   focusPadding = 24,
   compactControls = false,
@@ -217,9 +222,9 @@ export default function TerrainMap({
 
   // The map is built once, so its listeners reach the latest props through here
   // rather than closing over the ones from the first render.
-  const latest = useRef({ base, onPick, onMove, onReady, onTileError });
+  const latest = useRef({ base, onPick, onMove, onReady, onTileError, onMarker });
   useEffect(() => {
-    latest.current = { base, onPick, onMove, onReady, onTileError };
+    latest.current = { base, onPick, onMove, onReady, onTileError, onMarker };
   });
 
   // Set when a base tile fails, so the token renewal that may follow knows there
@@ -504,6 +509,8 @@ export default function TerrainMap({
   useEffect(() => {
     if (!map || !focus) return;
     const height = map.getContainer().clientHeight;
+    const top = focus.top ?? 0;
+    const padding = focus.padding ?? focusPadding;
     map.fitBounds(
       [
         [focus.west, focus.south],
@@ -511,10 +518,10 @@ export default function TerrainMap({
       ],
       {
         padding: {
-          top: focus.top + focusPadding,
-          bottom: Math.max(height - (focus.top + focus.height), 0) + focusPadding,
-          left: focusPadding,
-          right: focusPadding,
+          top: top + padding,
+          bottom: Math.max(height - (top + (focus.height ?? height)), 0) + padding,
+          left: padding,
+          right: padding,
         },
         maxZoom: focusMaxZoom - LEAFLET_ZOOM_OFFSET,
         // Keeps the tilt: fitBounds would otherwise look straight down.
@@ -550,6 +557,54 @@ export default function TerrainMap({
       TRACK_CASING,
     );
   }, [map, field, fieldOpacity]);
+
+  // HTML markers rather than a layer: a symbol layer would need a font served
+  // for its text. Each keeps its element, and only its contents are swapped when
+  // it changes, so a hover or a click under way is not lost to a redraw.
+  const shownMarkers = useRef(new Map<string, { marker: Marker; html: string }>());
+  useEffect(() => {
+    if (!map) return;
+    const shown = shownMarkers.current;
+    const wanted = new Set<string>();
+    for (const each of markers ?? []) {
+      wanted.add(each.id);
+      const existing = shown.get(each.id);
+      if (existing) {
+        existing.marker.setLngLat([each.lng, each.lat]);
+        if (existing.html !== each.html) {
+          existing.marker.getElement().innerHTML = each.html;
+          existing.html = each.html;
+        }
+        existing.marker.getElement().title = each.title;
+        continue;
+      }
+      const element = document.createElement('div');
+      element.innerHTML = each.html;
+      element.title = each.title;
+      element.setAttribute('role', 'button');
+      // Kept from the map, whose own click handler would take it as a pick.
+      element.addEventListener('click', (event) => {
+        event.stopPropagation();
+        latest.current.onMarker?.(each.id);
+      });
+      const marker = new Marker({ element, anchor: 'center' }).setLngLat([each.lng, each.lat]).addTo(map);
+      shown.set(each.id, { marker, html: each.html });
+    }
+    for (const [id, { marker }] of shown) {
+      if (!wanted.has(id)) {
+        marker.remove();
+        shown.delete(id);
+      }
+    }
+  }, [map, markers]);
+
+  useEffect(() => {
+    const shown = shownMarkers.current;
+    return () => {
+      shown.forEach(({ marker }) => marker.remove());
+      shown.clear();
+    };
+  }, []);
 
   // A crosshair while the map is clickable, as on the 2D map.
   const pickable = onPick !== undefined;

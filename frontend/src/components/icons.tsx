@@ -48,6 +48,15 @@ export function SunsetIcon(props: IconProps) {
   );
 }
 
+export function MountainIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m2 20 7-12 4 6.5 2.5-3.5L22 20H2z" />
+      <path d="m7.2 11 1.8 1.5 1.6-1.6" />
+    </Icon>
+  );
+}
+
 export function UserIcon(props: IconProps) {
   return (
     <Icon {...props}>

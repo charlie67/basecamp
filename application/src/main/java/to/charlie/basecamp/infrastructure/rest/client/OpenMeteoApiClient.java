@@ -13,6 +13,7 @@ import to.charlie.basecamp.configuration.OpenMeteoProperties;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,6 +36,11 @@ public class OpenMeteoApiClient {
 	private static final String LOCAL_VARIABLES = "cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
 					+ "relative_humidity_2m,visibility,precipitation,pressure_msl";
 	private static final int LOCAL_VARIABLE_COUNT = LOCAL_VARIABLES.split(",").length;
+
+	/** What a summit's weather is read from: the ground's, and the same at each pressure level. */
+	public static final String PROFILE_GROUND_VARIABLES = "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation";
+	public static final List<String> PROFILE_LEVEL_VARIABLES =
+					List.of("temperature", "relative_humidity", "wind_speed", "geopotential_height");
 
 	private final RestClient restClient;
 	private final OpenMeteoProperties properties;
@@ -145,6 +151,58 @@ public class OpenMeteoApiClient {
 										String.join(",", models))
 						.retrieve()
 						.body(MANY_LOCATIONS);
+	}
+
+	/**
+	 * The weather at the ground and at each of the given pressure levels, for one model at many
+	 * points at once, in the order given. The ground's is the grid cell's own, at its own
+	 * average height, which comes back as {@code elevation}: Open-Meteo would otherwise correct
+	 * it to the terrain's height at the point with a fixed lapse rate, which is the very thing
+	 * the levels are there to do better than. Times are unix seconds, starting at the first
+	 * point's local midnight.
+	 *
+	 * @param levels hectopascals, each of which Open-Meteo has the model's weather at
+	 */
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getProfiles(final List<double[]> points, final String model,
+	                                             final List<Integer> levels, final int days) {
+		final StringBuilder hourly = new StringBuilder(PROFILE_GROUND_VARIABLES);
+		for (final int level : levels) {
+			for (final String variable : PROFILE_LEVEL_VARIABLES) {
+				hourly.append(',').append(variable).append('_').append(level).append("hPa");
+			}
+		}
+		final Days span = Days.next(days);
+		recordCalls("forecast", points.size(), PROFILE_GROUND_VARIABLES.split(",").length
+						+ levels.size() * PROFILE_LEVEL_VARIABLES.size(), 1, span.count());
+		final Object body = restClient.get()
+						.uri(properties.getForecastUrl() + "?latitude={lats}&longitude={lons}&hourly={hourly}&elevation={elevations}"
+										+ "&timezone=auto&timeformat=unixtime&models={model}" + span.query(),
+										coordinates(points, point -> point[0]), coordinates(points, point -> point[1]),
+										hourly.toString(), String.join(",", Collections.nCopies(points.size(), "nan")), model)
+						.retrieve()
+						.body(Object.class);
+		if (body instanceof List<?> list) {
+			return (List<Map<String, Object>>) list;
+		}
+		if (body instanceof Map<?, ?> map) {
+			return List.of((Map<String, Object>) map);
+		}
+		throw new RestClientException("Unexpected forecast response from Open-Meteo");
+	}
+
+	/** The terrain's height at each of the points, in metres, in the order given. At most 100 at once. */
+	public List<Double> getElevations(final List<double[]> points) {
+		recordCalls("elevation", points.size(), 1, 1, 1);
+		final Map<String, Object> body = restClient.get()
+						.uri(properties.getElevationUrl() + "?latitude={lats}&longitude={lons}",
+										coordinates(points, point -> point[0]), coordinates(points, point -> point[1]))
+						.retrieve()
+						.body(ONE_LOCATION);
+		if (body == null || !(body.get("elevation") instanceof List<?> elevations) || elevations.size() != points.size()) {
+			throw new RestClientException("Unexpected elevation response from Open-Meteo");
+		}
+		return elevations.stream().map(each -> each instanceof Number number ? number.doubleValue() : null).toList();
 	}
 
 	/**

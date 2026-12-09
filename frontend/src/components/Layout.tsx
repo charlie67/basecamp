@@ -1,14 +1,14 @@
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from 'react-oidc-context';
-import { MapIcon, SunriseIcon, SunsetIcon, UserIcon } from './icons.tsx';
+import { MapIcon, MountainIcon, SunriseIcon, SunsetIcon, UserIcon } from './icons.tsx';
 
 interface NavItem {
   to: string;
   label: string;
   icon: ComponentType<SVGProps<SVGSVGElement>>;
-  // The active tab's pill: sky for the map, orange for the sun pages, matching
-  // the accent each page uses for its own controls.
+  // The active tab's pill: sky for the map, orange for the sun pages, emerald for
+  // the weather, matching the accent each page uses for its own controls.
   activePill: string;
   activeIcon: string;
 }
@@ -17,6 +17,7 @@ const navLinks: NavItem[] = [
   { to: '/map', label: 'Map', icon: MapIcon, activePill: 'bg-sky-900', activeIcon: 'text-sky-300' },
   { to: '/sunrise', label: 'Sunrise', icon: SunriseIcon, activePill: 'bg-orange-900', activeIcon: 'text-orange-300' },
   { to: '/sunset', label: 'Sunset', icon: SunsetIcon, activePill: 'bg-orange-900', activeIcon: 'text-orange-300' },
+  { to: '/weather', label: 'Weather', icon: MountainIcon, activePill: 'bg-emerald-900', activeIcon: 'text-emerald-300' },
 ];
 
 const TAB_CLASS = 'flex flex-col items-center justify-center gap-1 text-xs';
@@ -69,7 +70,7 @@ export default function Layout() {
 
       <nav
         aria-label="Pages"
-        className="grid grid-cols-4 border-t border-slate-800 bg-slate-950 pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="grid grid-cols-5 border-t border-slate-800 bg-slate-950 pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {navLinks.map(({ to, label, icon: Icon, activePill, activeIcon }) => (
           <NavLink

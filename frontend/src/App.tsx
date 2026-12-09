@@ -4,6 +4,7 @@ import {useAuth} from 'react-oidc-context';
 import Layout from './components/Layout.tsx';
 import MapPage from './pages/MapPage.tsx';
 import SunsetPage from './pages/SunsetPage.tsx';
+import WeatherPage from './pages/WeatherPage.tsx';
 import {setAccessToken, setRenewHandler, useAccessToken} from './auth/token.ts';
 import {appConfig} from './config.ts';
 
@@ -33,6 +34,7 @@ function AppRoutes() {
                     {/* Keyed, so going from one tab to the other starts the page afresh. */}
                     <Route path="/sunrise" element={<SunsetPage key="sunrise" event="sunrise"/>}/>
                     <Route path="/sunset" element={<SunsetPage key="sunset" event="sunset"/>}/>
+                    <Route path="/weather" element={<WeatherPage/>}/>
                 </Route>
                 <Route path="*" element={<Navigate to="/map" replace/>}/>
             </Routes>

@@ -22,4 +22,5 @@ public class OpenMeteoProperties {
 	 */
 	private String historicalForecastUrl = "https://historical-forecast-api.open-meteo.com/v1/forecast";
 	private String airQualityUrl = "https://air-quality-api.open-meteo.com/v1/air-quality";
+	private String elevationUrl = "https://api.open-meteo.com/v1/elevation";
 }
