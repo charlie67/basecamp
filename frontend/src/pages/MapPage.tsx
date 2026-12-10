@@ -61,6 +61,8 @@ interface BaseLayer {
     // needs zoomOffset -1 to stay aligned with the standard zoom numbering.
     tileSize?: number;
     zoomOffset?: number;
+    // Credit for the maps the tiles come from, as HTML, shown in the corner of both views.
+    attribution?: string;
     // What the 3D view drapes over the terrain in this layer's place, which has to
     // be Web Mercator. Omitted where there is none, which keeps the layer 2D-only.
     terrain?: DrapedLayer;
@@ -107,6 +109,7 @@ function withTerrain(layer: BaseLayer): BaseLayer {
             url: layer.url,
             tileSize: layer.tileSize ?? 256,
             maxzoom: (layer.maxNativeZoom ?? layer.maxZoom) + (layer.zoomOffset ?? 0),
+            attribution: layer.attribution,
         },
     };
 }
@@ -143,8 +146,41 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
     });
 }
 
+// OS Outdoor in Great Britain, each country's national map where one is free to use,
+// and OpenTopoMap everywhere else, as one Web Mercator layer. The backend picks the map
+// for each tile, so the layer itself is a single source. It serves to zoom 18 and
+// enlarges any map that stops short of that, so Leaflet only enlarges past 18.
+const TOPO_MAX_NATIVE_ZOOM = 18;
+const TOPO_ATTRIBUTION = [
+    '© Crown copyright and database rights Ordnance Survey',
+    'USGS',
+    '© swisstopo',
+    '© Kartverket',
+    '© BKG',
+    '© IGN',
+    '© IGN España',
+    'GSI Japan',
+    '© NRCan',
+    '© Geoscience Australia',
+    '© NSW Spatial Services',
+    '© State of Tasmania',
+    '<a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a> (CC-BY-SA)',
+    '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
+].join(' · ');
+
+const TOPO_LAYER: BaseLayer = withTerrain({
+    name: 'Outdoor + World',
+    url: `${appConfig.apiBase}/tiles/TOPO/world/{z}/{x}/{y}.png`,
+    projection: 'web',
+    maxZoom: WEB_MAX_ZOOM,
+    maxNativeZoom: TOPO_MAX_NATIVE_ZOOM,
+    authenticated: true,
+    attribution: TOPO_ATTRIBUTION,
+});
+
 const BASE_LAYERS: BaseLayer[] = [
     osLayer('Outdoor', 'Outdoor_27700', 'Outdoor_3857'),
+    TOPO_LAYER,
     // Leisure stops at zoom level 9
     osLayer('Leisure', 'Leisure_27700', null, LEISURE_MAX_NATIVE_ZOOM),
     osLayer('Road', 'Road_27700', 'Road_3857'),
@@ -1082,6 +1118,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         maxNativeZoom={layer.maxNativeZoom}
                         tileSize={layer.tileSize ?? 256}
                         zoomOffset={layer.zoomOffset ?? 0}
+                        attribution={layer.attribution}
                         eventHandlers={{tileerror: onTileError}}
                     />
                 </MapContainer>

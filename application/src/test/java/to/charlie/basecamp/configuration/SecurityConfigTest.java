@@ -17,6 +17,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import to.charlie.basecamp.domain.model.ProviderEnum;
 import to.charlie.basecamp.domain.service.MapTileService;
+import to.charlie.basecamp.domain.service.TopoTileService;
 import to.charlie.basecamp.infrastructure.rest.controllers.MapTileController;
 
 import java.time.Instant;
@@ -51,6 +52,9 @@ class SecurityConfigTest {
 
 	@MockitoBean
 	private MapTileService mapTileService;
+
+	@MockitoBean
+	private TopoTileService topoTileService;
 
 	@BeforeEach
 	void stubTokenAndTile() {
