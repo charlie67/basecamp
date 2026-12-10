@@ -147,7 +147,8 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
 }
 
 // OS Outdoor in Great Britain, each country's national map where one is free to use,
-// and OpenTopoMap everywhere else, as one Web Mercator layer. The backend picks the map
+// and OpenTopoMap everywhere else, as one Web Mercator layer. It takes the place of a
+// British National Grid Outdoor layer, which could only ever show Great Britain. The backend picks the map
 // for each tile, so the layer itself is a single source. It serves to zoom 18 and
 // enlarges any map that stops short of that, so Leaflet only enlarges past 18.
 const TOPO_MAX_NATIVE_ZOOM = 18;
@@ -169,7 +170,7 @@ const TOPO_ATTRIBUTION = [
 ].join(' · ');
 
 const TOPO_LAYER: BaseLayer = withTerrain({
-    name: 'Outdoor + World',
+    name: 'Topographic',
     url: `${appConfig.apiBase}/tiles/TOPO/world/{z}/{x}/{y}.png`,
     projection: 'web',
     maxZoom: WEB_MAX_ZOOM,
@@ -179,7 +180,6 @@ const TOPO_LAYER: BaseLayer = withTerrain({
 });
 
 const BASE_LAYERS: BaseLayer[] = [
-    osLayer('Outdoor', 'Outdoor_27700', 'Outdoor_3857'),
     TOPO_LAYER,
     // Leisure stops at zoom level 9
     osLayer('Leisure', 'Leisure_27700', null, LEISURE_MAX_NATIVE_ZOOM),
