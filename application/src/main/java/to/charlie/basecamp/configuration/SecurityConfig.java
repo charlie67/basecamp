@@ -1,5 +1,6 @@
 package to.charlie.basecamp.configuration;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.JwkSetUriJwtDecoderBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
@@ -11,19 +12,26 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.server.resource.OAuth2ProtectedResourceMetadata;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.InetAddress;
 import java.time.Duration;
+import java.util.function.Consumer;
 
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+	private static final String PROTECTED_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
 
 	/**
 	 * Widens the timeouts used when the resource server fetches the provider's OIDC
@@ -52,7 +60,8 @@ public class SecurityConfig {
 
 	@Bean
 	@ConditionalOnProperty(name = "authentik.enabled", havingValue = "true")
-	public SecurityFilterChain securityFilterChain(final HttpSecurity http) throws Exception {
+	public SecurityFilterChain securityFilterChain(final HttpSecurity http, final McpProperties mcpProperties,
+	                                               @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") final String issuerUri) throws Exception {
 		http
 						.authorizeHttpRequests(auth -> auth
 										.requestMatchers("/actuator/health", "/actuator/info").permitAll()
@@ -60,11 +69,60 @@ public class SecurityConfig {
 										.anyRequest().authenticated())
 						.oauth2ResourceServer(oauth2 -> oauth2
 										.bearerTokenResolver(tileAwareBearerTokenResolver())
+										.authenticationEntryPoint(entryPointToMetadata(mcpProperties))
+										.protectedResourceMetadata(metadata -> metadata
+														.protectedResourceMetadataCustomizer(protectedResource(mcpProperties, issuerUri)))
 										.jwt(Customizer.withDefaults()))
 						.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 						.csrf(AbstractHttpConfigurer::disable);
 
 		return http.build();
+	}
+
+	/**
+	 * Describes this server as an OAuth protected resource (RFC 9728), at
+	 * {@code /.well-known/oauth-protected-resource}, which is how an MCP client learns where to
+	 * sign in: the SSO provider that issues the tokens this server accepts. The client then signs
+	 * in there with the authorization code flow, as the site does, and sends the token it gets.
+	 * <p>
+	 * The resource it describes is the MCP endpoint. Spring Security would otherwise take it from
+	 * the request, which behind the container's Caddy is the backend's own address.
+	 */
+	private static Consumer<OAuth2ProtectedResourceMetadata.Builder> protectedResource(final McpProperties properties,
+	                                                                                  final String issuerUri) {
+		return builder -> {
+			if (StringUtils.hasText(properties.getPublicUrl())) {
+				builder.resource(publicUrl(properties) + "/mcp");
+			}
+			builder.authorizationServers(servers -> {
+								servers.clear();
+								servers.add(issuerUri);
+							})
+							.scopes(scopes -> {
+								scopes.clear();
+								scopes.addAll(properties.getScopes());
+							})
+							.resourceName(properties.getResourceName())
+							// The SSO provider's tokens are plain bearer tokens, not bound to a client certificate.
+							.tlsClientCertificateBoundAccessTokens(false);
+		};
+	}
+
+	/**
+	 * Refuses a request without a valid token with a {@code WWW-Authenticate} header naming where
+	 * the protected resource metadata is, which an MCP client follows to find out how to sign in.
+	 */
+	private static AuthenticationEntryPoint entryPointToMetadata(final McpProperties properties) {
+		final BearerTokenAuthenticationEntryPoint entryPoint = new BearerTokenAuthenticationEntryPoint();
+		if (StringUtils.hasText(properties.getPublicUrl())) {
+			final String metadataUrl = publicUrl(properties) + PROTECTED_RESOURCE_METADATA_PATH + "/mcp";
+			entryPoint.setResourceMetadataParameterResolver(request -> metadataUrl);
+		}
+		return entryPoint;
+	}
+
+	private static String publicUrl(final McpProperties properties) {
+		return StringUtils.trimTrailingCharacter(properties.getPublicUrl(), '/');
 	}
 
 	/**

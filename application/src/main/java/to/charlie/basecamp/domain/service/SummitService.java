@@ -28,6 +28,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.springframework.http.HttpStatus.BAD_GATEWAY;
+import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
 /**
@@ -76,6 +77,18 @@ public class SummitService {
 
 	// One Overpass query at a time, so two overlapping views do not both fetch what they share.
 	private final Lock fetchLock = new ReentrantLock();
+
+	/**
+	 * Refuses an area whose edges are out of range or out of order. Written so that NaN fails
+	 * too, which a plain range check would let through.
+	 */
+	public static void checkArea(final double south, final double west, final double north, final double east) {
+		if (!(Math.abs(south) <= 90) || !(Math.abs(north) <= 90) || !(Math.abs(west) <= 180) || !(Math.abs(east) <= 180)
+						|| !(south < north) || !(west < east)) {
+			throw new ResponseStatusException(BAD_REQUEST,
+							"south and north must be within ±90, west and east within ±180, and each pair in order");
+		}
+	}
 
 	/** The peaks to show in the area, highest first, each with a height. */
 	public List<SummitEntity> inView(final double south, final double west, final double north, final double east) {

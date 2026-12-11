@@ -2,6 +2,7 @@
 #   /api/*  -> Spring Boot backend on localhost:8080 (with the /api prefix stripped,
 #             matching the Vite dev proxy so the backend sees /workouts, not /api/workouts)
 #   /api/actuator/prometheus -> refused; scraped on :8080 directly
+#   /.well-known/oauth-protected-resource* -> backend, as it is (see below)
 #   /*      -> the static React build, with SPA history fallback to index.html
 {
 	admin off
@@ -21,6 +22,14 @@
 	# API traffic -> backend. strip_prefix removes the leading /api segment.
 	handle /api/* {
 		uri strip_prefix /api
+		reverse_proxy localhost:8080
+	}
+
+	# Where MCP clients look for how to sign in for the MCP endpoint at /api/mcp, when they do
+	# not follow the WWW-Authenticate header the backend refuses them with (RFC 9728 puts it at
+	# /.well-known/oauth-protected-resource/api/mcp). Without this it would get the SPA's
+	# index.html. The backend serves the same document under every path below this one.
+	handle /.well-known/oauth-protected-resource* {
 		reverse_proxy localhost:8080
 	}
 
