@@ -26,12 +26,16 @@ import java.util.Set;
  * One topographic layer for the whole world: OS Outdoor in Great Britain, each country's own
  * national map where there is a free one, and OpenTopoMap everywhere else.
  * <p>
+ * Great Britain is drawn from OS's British National Grid tiles, reprojected by
+ * {@link BritishNationalGridReprojector}: they are the tiles the map has always shown, and OS's
+ * Web Mercator tiles look different.
+ * <p>
  * Each tile is taken whole from the first source whose region holds the tile's centre, so a
  * tile across a border shows one map, not a cut between two. The tiles come through
  * {@link MapTileService}, which caches each source's tiles in S3 under its own provider and map,
- * so a tile shared with another layer (OS Outdoor) is cached once. Past a source's deepest zoom
- * its last real tile is enlarged rather than switching to a different map; that enlargement is
- * made from the cached tile each time, and not cached itself.
+ * so Great Britain's are the ones the old Outdoor layer cached. Past a source's deepest zoom its
+ * last real tile is enlarged rather than switching to a different map. Enlarged and reprojected
+ * tiles are made from the cached ones each time, and not cached themselves.
  */
 @Service
 @RequiredArgsConstructor
@@ -48,12 +52,22 @@ public class TopoTileService {
 
 	private static final int TILE_SIZE = 256;
 
+	/** OS Outdoor's deepest British National Grid level. */
+	private static final int OUTDOOR_GRID_MAX_LEVEL = 13;
+
 	/**
 	 * Where a source applies and which of its zooms it is used for. {@code region} is null for
 	 * everywhere. {@code maxZoom} is its deepest real tiles and {@code upscaleTo} the deepest
-	 * zoom it is enlarged to before the next source takes over.
+	 * zoom it is enlarged to before the next source takes over. {@code gridMaxLevel} is set for
+	 * OS's British National Grid tiles, which are reprojected, and is their deepest level.
 	 */
-	record Source(ProviderEnum provider, String map, String region, int minZoom, int maxZoom, int upscaleTo) {
+	record Source(ProviderEnum provider, String map, String region, int minZoom, int maxZoom, int upscaleTo,
+	              Integer gridMaxLevel) {
+
+		Source(final ProviderEnum provider, final String map, final String region, final int minZoom, final int maxZoom,
+		       final int upscaleTo) {
+			this(provider, map, region, minZoom, maxZoom, upscaleTo, null);
+		}
 
 		static Source national(final NationalMap map, final String region) {
 			return new Source(ProviderEnum.NATIONAL, map.getId(), region, NATIONAL_MIN_ZOOM, map.getMaxZoom(),
@@ -67,8 +81,9 @@ public class TopoTileService {
 
 	/** In order of preference. The regions are those in {@code national-map-coverage.json}. */
 	static final List<Source> SOURCES = List.of(
-					// OS publishes Outdoor in Web Mercator from zoom 7.
-					new Source(ProviderEnum.OS_MAPS, "Outdoor_3857", "GB", 7, 20, 20),
+					// The British National Grid's coarsest level, 896 m a pixel, is about Web Mercator zoom 7
+					// over Britain; its finest is finer than zoom 18.
+					new Source(ProviderEnum.OS_MAPS, "Outdoor_27700", "GB", 7, MAX_ZOOM, MAX_ZOOM, OUTDOOR_GRID_MAX_LEVEL),
 					Source.national(NationalMap.USGS_TOPO, "US"),
 					Source.national(NationalMap.SWISSTOPO, "CH"),
 					Source.national(NationalMap.KARTVERKET_TOPO, "NO"),
@@ -87,6 +102,7 @@ public class TopoTileService {
 
 	private final MapTileService mapTileService;
 	private final NationalMapCoverage coverage;
+	private final BritishNationalGridReprojector gridReprojector;
 
 	public ResponseEntity<byte[]> getTile(final String map, final int z, final int x, final int y) {
 		if (!MAP.equals(map) || z < 0 || z > MAX_ZOOM || x < 0 || y < 0 || x >= (1 << z) || y >= (1 << z)) {
@@ -100,7 +116,7 @@ public class TopoTileService {
 				if (tile != null) {
 					return tile;
 				}
-			} catch (final RestClientException | ResponseStatusException | UncheckedIOException e) {
+			} catch (final RestClientException | ResponseStatusException | UncheckedIOException | IllegalStateException e) {
 				log.warn("Topo tile {}/{}/{} unavailable from {}/{} - trying the next source", z, x, y,
 								source.provider(), source.map(), e);
 			}
@@ -115,6 +131,10 @@ public class TopoTileService {
 
 	/** The tile from one source, or null when that source has nothing usable. */
 	private ResponseEntity<byte[]> fetch(final Source source, final int z, final int x, final int y) {
+		if (source.gridMaxLevel() != null) {
+			return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG)
+							.body(gridReprojector.tile(source.map(), source.gridMaxLevel(), z, x, y));
+		}
 		final int depth = z - source.maxZoom();
 		if (depth <= 0) {
 			final ResponseEntity<byte[]> tile = mapTileService.getMapTile(source.provider(), source.map(), z, x, y);
