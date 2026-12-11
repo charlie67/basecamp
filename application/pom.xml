@@ -83,6 +83,13 @@
             <version>2.26.16</version>
         </dependency>
 
+        <!-- Reprojects OS's British National Grid tiles into the Web Mercator Topographic layer. -->
+        <dependency>
+            <groupId>org.locationtech.proj4j</groupId>
+            <artifactId>proj4j</artifactId>
+            <version>1.5.0</version>
+        </dependency>
+
         <dependency>
             <groupId>net.logstash.logback</groupId>
             <artifactId>logstash-logback-encoder</artifactId>

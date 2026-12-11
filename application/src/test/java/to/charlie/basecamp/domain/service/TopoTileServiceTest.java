@@ -23,9 +23,19 @@ class TopoTileServiceTest {
 	}
 
 	@Test
-	void sources_whenInGreatBritain_thenOsOutdoorThenOpenTopoMap() {
-		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_3857", "opentopomap");
-		assertThat(TopoTileService.sources(Set.of("GB"), 14).getFirst().provider()).isEqualTo(ProviderEnum.OS_MAPS);
+	void sources_whenInGreatBritain_thenOsOutdoorOnTheBritishNationalGridThenOpenTopoMap() {
+		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_27700", "opentopomap");
+		final Source os = TopoTileService.sources(Set.of("GB"), 14).getFirst();
+		assertThat(os.provider()).isEqualTo(ProviderEnum.OS_MAPS);
+		assertThat(os.gridMaxLevel()).isEqualTo(13);
+	}
+
+	@Test
+	void sources_whenGreatBritainAtEveryZoomFrom7_thenOs() {
+		assertThat(maps(Set.of("GB"), 6)).containsExactly("opentopomap");
+		for (int z = 7; z <= 18; z++) {
+			assertThat(maps(Set.of("GB"), z)).first().isEqualTo("Outdoor_27700");
+		}
 	}
 
 	@Test
