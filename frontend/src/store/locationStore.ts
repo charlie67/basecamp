@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import { isNativeApp, nativeGeolocation } from '../native.ts';
+
+// In the iOS app the app finds the position: see nativeGeolocation.
+const geolocation = () => (isNativeApp ? nativeGeolocation : navigator.geolocation);
 
 export interface Located {
   lat: number;
@@ -31,7 +35,9 @@ const ERROR_SHOWN_MS = 6_000;
 function describe(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
-      return 'Location is blocked for this site. Allow it in your browser settings and try again.';
+      return isNativeApp
+        ? 'Location is off for Base Camp. Allow it in Settings › Base Camp › Location and try again.'
+        : 'Location is blocked for this site. Allow it in your browser settings and try again.';
     case error.POSITION_UNAVAILABLE:
       return 'Your location is not available right now.';
     case error.TIMEOUT:
@@ -60,7 +66,7 @@ export const useLocationStore = create<LocationState>((set) => {
   };
 
   const stopWatching = () => {
-    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    if (watchId !== null) geolocation().clearWatch(watchId);
     watchId = null;
   };
 
@@ -69,7 +75,7 @@ export const useLocationStore = create<LocationState>((set) => {
   // the dot staying where it last was is the right answer to those.
   const startWatching = () => {
     if (watchId !== null) return;
-    watchId = navigator.geolocation.watchPosition(
+    watchId = geolocation().watchPosition(
       (position) => set({ located: fromPosition(position) }),
       (error) => {
         if (error.code !== error.PERMISSION_DENIED) return;
@@ -90,11 +96,11 @@ export const useLocationStore = create<LocationState>((set) => {
     locate: () => {
       // Browsers only give a position to pages served over HTTPS (or localhost),
       // and say nothing useful when they refuse for that reason.
-      if (!window.isSecureContext) {
+      if (!isNativeApp && !window.isSecureContext) {
         fail('Your location is only available when the site is served over HTTPS.');
         return Promise.resolve(null);
       }
-      if (!('geolocation' in navigator)) {
+      if (!isNativeApp && !('geolocation' in navigator)) {
         fail('This browser cannot share your location.');
         return Promise.resolve(null);
       }
@@ -102,7 +108,7 @@ export const useLocationStore = create<LocationState>((set) => {
       window.clearTimeout(errorTimer);
       set({ locating: true, error: null });
       return new Promise((resolve) => {
-        navigator.geolocation.getCurrentPosition(
+        geolocation().getCurrentPosition(
           (position) => {
             const located = fromPosition(position);
             set({ located, locating: false });

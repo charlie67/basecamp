@@ -19,6 +19,9 @@ import {useIsMobile} from '../lib/useIsMobile.ts';
 import {inBritain} from '../lib/britain.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
+import {clearNativeFocus, useNativeFocus} from '../native.ts';
+import {countRanges, tileRanges, type TileTemplate} from '../lib/offlineTiles.ts';
+import type {OfflineBounds, OfflineLayerRequest, TileGroup} from '../offline.ts';
 import 'leaflet/dist/leaflet.css';
 
 // MapLibre is most of a megabyte, and only the 3D view needs it, so it is fetched
@@ -194,6 +197,82 @@ const BASE_LAYERS: BaseLayer[] = [
         authenticated: false,
     }),
 ];
+
+// Downloading layers for use with no signal, in the iOS app. Each layer downloads
+// to the deepest level worth having; past that the app enlarges the last tiles,
+// as Leaflet does past a layer's maxNativeZoom. Mapbox's layers and OpenStreetMap's
+// are left out: neither's terms allow downloading its tiles in bulk to keep.
+const OFFLINE_TOPO_DEEPEST = 16;
+// Over Britain, Topographic is OS's grid map, and zoomed right out the world map:
+// a few tiles of that are downloaded too, so the area still has a map round it.
+const OFFLINE_OVERVIEW_DEEPEST = 7;
+const OFFLINE_OS_DEEPEST = 10;
+// Rough sizes of one tile, for the estimate: OS's maps are busier than the world map.
+const OS_TILE_BYTES = 45_000;
+const TOPO_TILE_BYTES = 25_000;
+
+function tileTemplate(layer: BaseLayer): TileTemplate {
+    const prefix = `${appConfig.apiBase}/tiles/`;
+    return {
+        path: layer.url.startsWith(prefix) ? layer.url.slice(prefix.length) : layer.url,
+        crs: layer.projection === 'bng' ? bngCrs : L.CRS.EPSG3857,
+        wraps: layer.projection === 'web',
+    };
+}
+
+function tileGroup(layer: BaseLayer, bounds: OfflineBounds, deepest: number): TileGroup {
+    const template = tileTemplate(layer);
+    const last = Math.min(deepest, layer.maxNativeZoom ?? layer.maxZoom);
+    return {path: template.path, ranges: tileRanges(template, bounds, 0, last)};
+}
+
+/** A layer the area page offers to download, and what it would take. */
+export interface OfflineLayerChoice {
+    name: string;
+    // Null when it can't be downloaded here, with `note` saying why.
+    request: OfflineLayerRequest | null;
+    note: string | null;
+}
+
+function offlineRequest(name: string, groups: [TileGroup, number][]): OfflineLayerRequest {
+    const counted = groups.map(([group, tileBytes]) => ({group, tiles: countRanges(group.ranges), tileBytes}));
+    return {
+        name,
+        groups: counted.map(({group}) => group),
+        tileCount: counted.reduce((sum, {tiles}) => sum + tiles, 0),
+        estimatedBytes: counted.reduce((sum, {tiles, tileBytes}) => sum + tiles * tileBytes, 0),
+    };
+}
+
+/**
+ * The layers that can be downloaded over an area, as the 2D map would draw them
+ * there: Topographic as OS's British National Grid map over Great Britain, and
+ * the world map elsewhere; Road and Light only over Great Britain.
+ */
+export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[] {
+    const britain = inBritain((bounds.south + bounds.north) / 2, (bounds.west + bounds.east) / 2);
+    return BASE_LAYERS.map((layer): OfflineLayerChoice => {
+        if (layer === TOPO_LAYER) {
+            const groups: [TileGroup, number][] = britain && layer.inBritain
+                ? [
+                    [tileGroup(layer.inBritain, bounds, OFFLINE_OS_DEEPEST), OS_TILE_BYTES],
+                    [tileGroup(layer, bounds, OFFLINE_OVERVIEW_DEEPEST), TOPO_TILE_BYTES],
+                ]
+                : [[tileGroup(layer, bounds, OFFLINE_TOPO_DEEPEST), TOPO_TILE_BYTES]];
+            return {name: layer.name, request: offlineRequest(layer.name, groups), note: null};
+        }
+        if (layer.projection === 'bng' && layer.authenticated) {
+            return britain
+                ? {
+                    name: layer.name,
+                    request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_OS_DEEPEST), OS_TILE_BYTES]]),
+                    note: null,
+                }
+                : {name: layer.name, request: null, note: 'Only covers Great Britain'};
+        }
+        return {name: layer.name, request: null, note: 'Not available offline'};
+    });
+}
 
 const GB_CENTER: [number, number] = [54.5, -2.5];
 const DEFAULT_ZOOM = 2;
@@ -968,6 +1047,18 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
     });
     const accessToken = useAccessToken();
 
+    // An area the app's Settings asked to see. Held for a moment, long enough for a
+    // projection change on the way there to fit it again, then let go so that later
+    // remounts don't fly back to it.
+    const nativeFocus = useNativeFocus();
+    const areaFocus = useMemo<MapFocus | null>(() => (nativeFocus ? {...nativeFocus} : null), [nativeFocus]);
+    useEffect(() => {
+        if (!nativeFocus) return;
+        const timer = window.setTimeout(clearNativeFocus, 2_000);
+        return () => window.clearTimeout(timer);
+    }, [nativeFocus]);
+    const shownFocus = focus ?? areaFocus;
+
     // Tracks the live view so a projection switch can carry it across, without
     // re-rendering the map on every pan.
     const viewportRef = useRef(viewport);
@@ -1114,7 +1205,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         located={located}
                         flyTo={flyTo}
                         onFlown={onFlown}
-                        focus={focus}
+                        focus={shownFocus}
                         markers={markers}
                         onMarker={onMarker}
                         focusMaxZoom={FOCUS_MAX_ZOOM}
@@ -1151,7 +1242,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
                     {field && <ScoreFieldLayer field={field}/>}
                     <LocateLayer projection={drawn.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
-                    <FocusLayer projection={drawn.projection} focus={focus}/>
+                    <FocusLayer projection={drawn.projection} focus={shownFocus}/>
                     {markers?.map((marker) => <MarkerItem key={marker.id} marker={marker} onSelect={onMarker}/>)}
                     <TileLayer
                         key={drawn.url}

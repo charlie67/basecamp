@@ -5,6 +5,7 @@ import Layout from './components/Layout.tsx';
 import MapPage from './pages/MapPage.tsx';
 import SunsetPage from './pages/SunsetPage.tsx';
 import WeatherPage from './pages/WeatherPage.tsx';
+import OfflineAreaPage from './pages/OfflineAreaPage.tsx';
 import {setAccessToken, setRenewHandler, useAccessToken} from './auth/token.ts';
 import {appConfig} from './config.ts';
 import {isNativeApp, reportNativeRoute, startNativeSession} from './native.ts';
@@ -57,6 +58,8 @@ function AppRoutes() {
                     <Route path="/sunrise" element={<SunsetPage key="sunrise" event="sunrise"/>}/>
                     <Route path="/sunset" element={<SunsetPage key="sunset" event="sunset"/>}/>
                     <Route path="/weather" element={<WeatherPage/>}/>
+                    {/* The iOS app's Settings opens this to pick an area to download. */}
+                    {isNativeApp && <Route path="/offline/new" element={<OfflineAreaPage/>}/>}
                 </Route>
                 <Route path="*" element={<Navigate to="/map" replace/>}/>
             </Routes>

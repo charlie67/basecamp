@@ -2,7 +2,7 @@ import { useState, type ComponentType, type SVGProps } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from 'react-oidc-context';
 import { MapIcon, MountainIcon, SunriseIcon, SunsetIcon, UserIcon } from './icons.tsx';
-import { isNativeApp } from '../native.ts';
+import { isNativeApp, useNativeOnline } from '../native.ts';
 
 interface NavItem {
   to: string;
@@ -28,8 +28,16 @@ const TAB_CLASS = 'flex flex-col items-center justify-center gap-1 text-xs';
  * in the app, so the page is just the page.
  */
 function NativeLayout() {
+  const online = useNativeOnline();
   return (
     <div className="flex h-dvh flex-col bg-slate-950 text-slate-100">
+      {!online && (
+        // Offline the app answers from what it saved: downloaded map areas, and
+        // the forecasts and tracks last loaded.
+        <div role="status" className="flex-none border-b border-amber-800 bg-amber-950 px-4 py-1.5 text-center text-xs text-amber-200">
+          Offline: showing downloaded maps and the last forecasts loaded
+        </div>
+      )}
       <main className="relative min-h-0 flex-1">
         <Outlet />
       </main>

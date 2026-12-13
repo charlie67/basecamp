@@ -1,3 +1,4 @@
+import { create } from 'zustand';
 import { getAccessToken, setAccessToken, setRenewHandler } from './auth/token.ts';
 
 // The Base Camp iOS app shows these pages in a web view, under its own tab bar, and
@@ -9,7 +10,21 @@ import { getAccessToken, setAccessToken, setRenewHandler } from './auth/token.ts
 //   { type: 'route', path: '/map' } -> tells the app which page is showing, so its
 //                                      tab bar follows navigation made in the page
 //
+//   { type: 'location.current' }    -> the device's position, from the app
+//   { type: 'location.watch' }      -> starts position updates, delivered to
+//   { type: 'location.stop' }          `window.__basecampLocation`; see nativeGeolocation
+//   { type: 'offline.*' }           -> downloaded map areas; see offline.ts
+//   { type: 'connectivity' }        -> whether the phone has a connection; changes
+//                                      arrive at `window.__basecampConnectivity`
+//
+// It shows a downloaded area on the map by calling `window.__basecampFocus(bounds)`.
+//
 // It moves between pages by calling `window.__basecampNavigate(path)`.
+//
+// The app serves the site itself, from its own `basecamp://` address, passing
+// requests on to the server and answering from what it has saved on the phone
+// when there is no signal. That is what lets the pages and downloaded map areas
+// open offline.
 //
 // In the app the pages never sign in themselves: the app holds the session and
 // hands the page its access token, so the two never refresh the same refresh token
@@ -23,9 +38,45 @@ declare global {
   interface Window {
     __BASECAMP_NATIVE__?: { platform?: string };
     __basecampNavigate?: (path: string) => void;
+    __basecampLocation?: (update: NativeLocationUpdate) => void;
+    __basecampConnectivity?: (online: boolean) => void;
+    __basecampFocus?: (bounds: NativeFocus) => void;
     webkit?: { messageHandlers?: Record<string, NativeMessageHandler | undefined> };
   }
 }
+
+export interface NativeFocus {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
+interface NativeState {
+  online: boolean;
+  // An area the app asked the map to show, until the map has shown it.
+  focus: NativeFocus | null;
+}
+
+const useNativeStore = create<NativeState>(() => ({ online: true, focus: null }));
+
+/** Whether the phone has a connection; always true outside the app. */
+export function useNativeOnline(): boolean {
+  return useNativeStore((state) => state.online);
+}
+
+/** An area the app asked the map to show. */
+export function useNativeFocus(): NativeFocus | null {
+  return useNativeStore((state) => state.focus);
+}
+
+export function clearNativeFocus(): void {
+  useNativeStore.setState({ focus: null });
+}
+
+type NativeLocationUpdate =
+  | { lat: number; lng: number; accuracy: number; timestamp: number }
+  | { error: 'denied' | 'unavailable' };
 
 function handler(): NativeMessageHandler | null {
   return window.webkit?.messageHandlers?.basecamp ?? null;
@@ -82,9 +133,20 @@ export function requestNativeToken(): Promise<string | null> {
         // Keep what we had: it may still be good, and the map renews on a 401.
         return getAccessToken();
       })
-      .then((token) => {
+      .then((given) => {
+        // No token while we hold one means the app couldn't renew it, most likely
+        // for want of a signal. Keep the old one and ask again later: the app adds
+        // a fresh token to the page's requests itself, and offline the requests are
+        // answered from what is saved on the phone. The app only signs out by
+        // closing the page.
+        const token = given ?? getAccessToken();
         setAccessToken(token);
-        scheduleRenewal(token);
+        if (given === null && token !== null) {
+          window.clearTimeout(renewTimer);
+          renewTimer = window.setTimeout(() => void requestNativeToken(), RETRY_MS);
+        } else {
+          scheduleRenewal(token);
+        }
         return token;
       })
       .finally(() => {
@@ -92,6 +154,15 @@ export function requestNativeToken(): Promise<string | null> {
       });
   }
   return inFlight;
+}
+
+/** Sends a message to the app, resolving with its answer. Rejects outside the app. */
+export function postNative<T = unknown>(message: Record<string, unknown>): Promise<T> {
+  const native = handler();
+  if (!native) {
+    return Promise.reject(new Error('Not in the app'));
+  }
+  return native.postMessage(message) as Promise<T>;
 }
 
 /** Tells the app which page is showing. */
@@ -112,6 +183,11 @@ export function startNativeSession(): Promise<string | null> {
   }
   started = true;
   setRenewHandler(requestNativeToken);
+  window.__basecampConnectivity = (online) => useNativeStore.setState({ online });
+  window.__basecampFocus = (focus) => useNativeStore.setState({ focus });
+  void postNative<boolean>({ type: 'connectivity' })
+    .then((online) => useNativeStore.setState({ online: online !== false }))
+    .catch(() => undefined);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') {
       return;
@@ -124,3 +200,86 @@ export function startNativeSession(): Promise<string | null> {
   });
   return requestNativeToken();
 }
+
+// Position errors in the shape the page's location code already understands.
+function positionError(code: 1 | 2 | 3, message: string): GeolocationPositionError {
+  return { code, message, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 } as GeolocationPositionError;
+}
+
+function toPosition(update: { lat: number; lng: number; accuracy: number; timestamp: number }): GeolocationPosition {
+  const coords = {
+    latitude: update.lat,
+    longitude: update.lng,
+    accuracy: update.accuracy,
+    altitude: null,
+    altitudeAccuracy: null,
+    heading: null,
+    speed: null,
+  };
+  return { coords, timestamp: update.timestamp, toJSON: () => ({ coords, timestamp: update.timestamp }) } as GeolocationPosition;
+}
+
+const watchers = new Map<number, { onPosition: PositionCallback; onError?: PositionErrorCallback | null }>();
+let nextWatchId = 1;
+
+function deliver(update: NativeLocationUpdate): void {
+  for (const { onPosition, onError } of watchers.values()) {
+    if ('error' in update) {
+      onError?.(positionError(update.error === 'denied' ? 1 : 2, update.error));
+    } else {
+      onPosition(toPosition(update));
+    }
+  }
+}
+
+/**
+ * The device's position from the app rather than from the web view. The page is
+ * served from the app's own address, which isn't one a browser hands positions
+ * to, and the app's location works with no signal and asks permission once.
+ * Shaped as the parts of `navigator.geolocation` the page uses.
+ */
+export const nativeGeolocation = {
+  getCurrentPosition(onPosition: PositionCallback, onError?: PositionErrorCallback | null, options?: PositionOptions): void {
+    const timeout = options?.timeout ?? 30_000;
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      onError?.(positionError(3, 'timeout'));
+    }, timeout);
+    postNative<NativeLocationUpdate>({ type: 'location.current' })
+      .then((update) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        if ('error' in update) {
+          onError?.(positionError(update.error === 'denied' ? 1 : 2, update.error));
+        } else {
+          onPosition(toPosition(update));
+        }
+      })
+      .catch(() => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        onError?.(positionError(2, 'unavailable'));
+      });
+  },
+
+  watchPosition(onPosition: PositionCallback, onError?: PositionErrorCallback | null): number {
+    const id = nextWatchId++;
+    watchers.set(id, { onPosition, onError });
+    window.__basecampLocation = deliver;
+    if (watchers.size === 1) {
+      void postNative({ type: 'location.watch' }).catch(() => undefined);
+    }
+    return id;
+  },
+
+  clearWatch(id: number): void {
+    watchers.delete(id);
+    if (watchers.size === 0) {
+      void postNative({ type: 'location.stop' }).catch(() => undefined);
+    }
+  },
+};
