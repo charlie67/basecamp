@@ -23,19 +23,9 @@ class TopoTileServiceTest {
 	}
 
 	@Test
-	void sources_whenInGreatBritain_thenOsOutdoorOnTheBritishNationalGridThenOpenTopoMap() {
-		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_27700", "opentopomap");
-		final Source os = TopoTileService.sources(Set.of("GB"), 14).getFirst();
-		assertThat(os.provider()).isEqualTo(ProviderEnum.OS_MAPS);
-		assertThat(os.gridMaxLevel()).isEqualTo(13);
-	}
-
-	@Test
-	void sources_whenGreatBritainAtEveryZoomFrom7_thenOs() {
-		assertThat(maps(Set.of("GB"), 6)).containsExactly("opentopomap");
-		for (int z = 7; z <= 18; z++) {
-			assertThat(maps(Set.of("GB"), z)).first().isEqualTo("Outdoor_27700");
-		}
+	void sources_whenInGreatBritain_thenOsOutdoorThenOpenTopoMap() {
+		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_3857", "opentopomap");
+		assertThat(TopoTileService.sources(Set.of("GB"), 14).getFirst().provider()).isEqualTo(ProviderEnum.OS_MAPS);
 	}
 
 	@Test
@@ -47,6 +37,15 @@ class TopoTileServiceTest {
 	@Test
 	void sources_whenPastANationalMapsDeepestZoom_thenStillThatMap() {
 		assertThat(maps(Set.of("US"), 18)).containsExactly("usgs-topo", "opentopomap");
+		assertThat(maps(Set.of("US"), 19)).containsExactly("usgs-topo", "opentopomap");
+	}
+
+	@Test
+	void sources_whenGreatBritainAtTheDeepestZoom_thenOsOutdoorsOwnTiles() {
+		// The 3D view asks for zoom 19 at its closest, and OS has real tiles there.
+		final Source os = TopoTileService.sources(Set.of("GB"), 19).getFirst();
+		assertThat(os.map()).isEqualTo("Outdoor_3857");
+		assertThat(os.maxZoom()).isGreaterThanOrEqualTo(19);
 	}
 
 	@Test
