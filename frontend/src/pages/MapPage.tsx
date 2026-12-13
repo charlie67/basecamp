@@ -19,7 +19,7 @@ import {useIsMobile} from '../lib/useIsMobile.ts';
 import {inBritain} from '../lib/britain.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
-import {clearNativeFocus, useNativeFocus} from '../native.ts';
+import {clearNativeFocus, isNativeApp, useNativeFocus} from '../native.ts';
 import {countRanges, tileRanges, type TileTemplate} from '../lib/offlineTiles.ts';
 import type {OfflineBounds, OfflineLayerRequest, TileGroup} from '../offline.ts';
 import 'leaflet/dist/leaflet.css';
@@ -191,7 +191,11 @@ const BASE_LAYERS: BaseLayer[] = [
     mapboxLayer('Mapbox Outdoors', 'outdoors-v12'),
     withTerrain({
         name: 'World',
-        url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        // In the iOS app, OpenStreetMap's tiles go through the app, which fetches
+        // them from tile.openstreetmap.org itself, so they can be downloaded and
+        // shown with no signal. The server has no such tiles: only the app
+        // answers this address.
+        url: isNativeApp ? `${appConfig.apiBase}/tiles/OSM/standard/{z}/{x}/{y}.png` : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
         projection: 'web',
         maxZoom: WEB_MAX_ZOOM,
         authenticated: false,
@@ -200,16 +204,27 @@ const BASE_LAYERS: BaseLayer[] = [
 
 // Downloading layers for use with no signal, in the iOS app. Each layer downloads
 // to the deepest level worth having; past that the app enlarges the last tiles,
-// as Leaflet does past a layer's maxNativeZoom. Mapbox's layers and OpenStreetMap's
-// are left out: neither's terms allow downloading its tiles in bulk to keep.
+// as Leaflet does past a layer's maxNativeZoom. Every layer can be downloaded:
+// the bulk downloading is permitted for each source.
 const OFFLINE_TOPO_DEEPEST = 16;
 // Over Britain, Topographic is OS's grid map, and zoomed right out the world map:
 // a few tiles of that are downloaded too, so the area still has a map round it.
 const OFFLINE_OVERVIEW_DEEPEST = 7;
 const OFFLINE_OS_DEEPEST = 10;
-// Rough sizes of one tile, for the estimate: OS's maps are busier than the world map.
+// Mapbox's tiles are 1024 pixels across for 512 points, so zoom 15 of theirs is
+// as sharp as zoom 17 of a 256-pixel map: deeper would be four times the size for
+// little more to see.
+const OFFLINE_MAPBOX_DEEPEST = 15;
+// Rough sizes of one tile, for the estimate: OS's maps are busier than the world
+// map, and Mapbox's are big images, the satellite ones photographs.
 const OS_TILE_BYTES = 45_000;
 const TOPO_TILE_BYTES = 25_000;
+const OSM_TILE_BYTES = 20_000;
+const MAPBOX_TILE_BYTES: Record<string, number> = {
+    Satellite: 250_000,
+    Hybrid: 280_000,
+    'Mapbox Outdoors': 120_000,
+};
 
 function tileTemplate(layer: BaseLayer): TileTemplate {
     const prefix = `${appConfig.apiBase}/tiles/`;
@@ -220,9 +235,12 @@ function tileTemplate(layer: BaseLayer): TileTemplate {
     };
 }
 
+// `deepest` is in the tile URL's own numbering. For Mapbox's 512-point tiles that
+// is one below the map's zoom (its zoomOffset), and a tile there covers what a
+// 256-point tile does at the same number, so the grid is the usual one.
 function tileGroup(layer: BaseLayer, bounds: OfflineBounds, deepest: number): TileGroup {
     const template = tileTemplate(layer);
-    const last = Math.min(deepest, layer.maxNativeZoom ?? layer.maxZoom);
+    const last = Math.min(deepest, (layer.maxNativeZoom ?? layer.maxZoom) + (layer.zoomOffset ?? 0));
     return {path: template.path, ranges: tileRanges(template, bounds, 0, last)};
 }
 
@@ -247,7 +265,8 @@ function offlineRequest(name: string, groups: [TileGroup, number][]): OfflineLay
 /**
  * The layers that can be downloaded over an area, as the 2D map would draw them
  * there: Topographic as OS's British National Grid map over Great Britain, and
- * the world map elsewhere; Road and Light only over Great Britain.
+ * the world map elsewhere; Road and Light only over Great Britain, as OS has
+ * nothing else; and the Mapbox and OpenStreetMap layers anywhere.
  */
 export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[] {
     const britain = inBritain((bounds.south + bounds.north) / 2, (bounds.west + bounds.east) / 2);
@@ -270,7 +289,25 @@ export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[]
                 }
                 : {name: layer.name, request: null, note: 'Only covers Great Britain'};
         }
-        return {name: layer.name, request: null, note: 'Not available offline'};
+        if (layer.url.startsWith(MAPBOX_TILE_URL.slice(0, MAPBOX_TILE_URL.indexOf('{layer}')))) {
+            const tileBytes = MAPBOX_TILE_BYTES[layer.name] ?? 150_000;
+            return {
+                name: layer.name,
+                request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_MAPBOX_DEEPEST), tileBytes]]),
+                note: null,
+            };
+        }
+        // OpenStreetMap: downloadable only through the app, which is the only place
+        // this page is shown.
+        const template = tileTemplate(layer);
+        if (template.path.includes('://')) {
+            return {name: layer.name, request: null, note: 'Not available offline'};
+        }
+        return {
+            name: layer.name,
+            request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_TOPO_DEEPEST), OSM_TILE_BYTES]]),
+            note: null,
+        };
     });
 }
 
