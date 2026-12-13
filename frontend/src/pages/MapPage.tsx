@@ -72,8 +72,6 @@ interface BaseLayer {
     // needs zoomOffset -1 to stay aligned with the standard zoom numbering.
     tileSize?: number;
     zoomOffset?: number;
-    // Credit for the maps the tiles come from, as HTML, shown in the corner of both views.
-    attribution?: string;
     // What the 3D view drapes over the terrain in this layer's place, which has to
     // be Web Mercator. Omitted where there is none, which keeps the layer 2D-only.
     terrain?: DrapedLayer;
@@ -124,7 +122,6 @@ function withTerrain(layer: BaseLayer): BaseLayer {
             url: layer.url,
             tileSize: layer.tileSize ?? 256,
             maxzoom: (layer.maxNativeZoom ?? layer.maxZoom) + (layer.zoomOffset ?? 0),
-            attribution: layer.attribution,
         },
     };
 }
@@ -170,22 +167,6 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
 // Outdoor's own Web Mercator tiles. It serves to zoom 19, the deepest the 3D view
 // asks for, and enlarges any map that stops short of that.
 const TOPO_MAX_NATIVE_ZOOM = 19;
-const TOPO_ATTRIBUTION = [
-    '© Crown copyright and database rights Ordnance Survey',
-    'USGS',
-    '© swisstopo',
-    '© Kartverket',
-    '© BKG',
-    '© IGN',
-    '© IGN España',
-    'GSI Japan',
-    '© NRCan',
-    '© Geoscience Australia',
-    '© NSW Spatial Services',
-    '© State of Tasmania',
-    '<a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a> (CC-BY-SA)',
-    '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
-].join(' · ');
 
 const TOPO_LAYER: BaseLayer = withTerrain({
     name: 'Topographic',
@@ -194,7 +175,6 @@ const TOPO_LAYER: BaseLayer = withTerrain({
     maxZoom: WEB_MAX_ZOOM,
     maxNativeZoom: TOPO_MAX_NATIVE_ZOOM,
     authenticated: true,
-    attribution: TOPO_ATTRIBUTION,
     // Leisure stops at zoom level 9, and is enlarged past it.
     inBritain: osLayer('Topographic', 'Leisure_27700', null, LEISURE_MAX_NATIVE_ZOOM),
 });
@@ -1182,7 +1162,6 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         maxNativeZoom={drawn.maxNativeZoom}
                         tileSize={drawn.tileSize ?? 256}
                         zoomOffset={drawn.zoomOffset ?? 0}
-                        attribution={drawn.attribution}
                         eventHandlers={{tileerror: onTileError}}
                     />
                 </MapContainer>
