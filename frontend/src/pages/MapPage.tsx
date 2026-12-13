@@ -39,6 +39,16 @@ const bngCrs = new L.Proj.CRS(
     },
 ) as unknown as L.CRS;
 
+// The grid stops at its coarsest level, about the whole of Britain, which would stop
+// the Topographic layer zooming out over Britain at all. Carrying the scale on down,
+// halving it each level, lets that map go one level further out, where it hands
+// over to the world map. Other layers keep 0 as their furthest zoom.
+const gridScale = bngCrs.scale.bind(bngCrs);
+const gridZoom = bngCrs.zoom.bind(bngCrs);
+const coarsestScale = gridScale(0);
+bngCrs.scale = (zoom: number) => (zoom < 0 ? coarsestScale * 2 ** zoom : gridScale(zoom));
+bngCrs.zoom = (scale: number) => (scale < coarsestScale ? Math.log2(scale / coarsestScale) : gridZoom(scale));
+
 // A Leaflet map has exactly one CRS, and the OS raster layers we want (Leisure
 // in particular) are only published in British National Grid while every
 // worldwide open tile source is Web Mercator. So each base layer declares its
@@ -233,7 +243,9 @@ function webResolution(zoom: number, lat: number): number {
 }
 
 function bngZoomToWeb(zoom: number, lat: number): number {
-    const resolution = resolutions[clamp(Math.round(zoom), 0, BNG_MAX_ZOOM)];
+    const level = Math.round(zoom);
+    // Below the grid's coarsest level, as the Topographic layer goes on its way out.
+    const resolution = level < 0 ? resolutions[0] * 2 ** -level : resolutions[Math.min(level, BNG_MAX_ZOOM)];
     const web = Math.log2((WEB_EQUATOR_RESOLUTION * Math.cos((lat * Math.PI) / 180)) / resolution);
     return clamp(Math.round(web), 0, WEB_MAX_ZOOM);
 }
@@ -270,11 +282,13 @@ const DEFAULT_PLACE: Viewport = {lat: GB_CENTER[0], lng: GB_CENTER[1], zoom: DEF
 /**
  * What the 2D map draws for a layer with the view at a place: its British National
  * Grid form while the view is centred over Great Britain, and no further out than
- * that grid's coarsest level, and the layer itself everywhere else.
+ * that grid's coarsest level, and the layer itself everywhere else. Zooming out
+ * past that level, the grid map goes one level below it, which hands over to the
+ * layer itself.
  */
 function drawnLayer(layer: BaseLayer, place: Viewport): BaseLayer {
     if (!layer.inBritain) return layer;
-    const closeEnough = place.projection === 'bng' || place.zoom >= bngZoomToWeb(0, place.lat);
+    const closeEnough = place.projection === 'bng' ? place.zoom >= 0 : place.zoom >= bngZoomToWeb(0, place.lat);
     return closeEnough && inBritain(place.lat, place.lng) ? layer.inBritain : layer;
 }
 
@@ -309,6 +323,16 @@ function initialViewport(layer: BaseLayer, terrain: boolean): Viewport {
 }
 
 const BOUNDS_DEBOUNCE_MS = 400;
+
+// Leaflet reads minZoom only when the map is made, and the grid map is kept when
+// changing between grid layers, so later changes are applied here.
+function MinZoom({zoom}: {zoom: number}) {
+    const map = useMap();
+    useEffect(() => {
+        map.setMinZoom(zoom);
+    }, [map, zoom]);
+    return null;
+}
 
 function MapPersistence({projection, onMove}: {projection: Projection; onMove: (viewport: Viewport) => void}) {
     const map = useMap();
@@ -1041,6 +1065,9 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
     // The 2D map's own layer, which for Topographic depends on where the view is. The
     // viewport only changes on a remount, which is exactly when that can change.
     const drawn = drawnLayer(layer, viewport);
+    // Drawing a layer's grid form over Britain, the map may go one level past the
+    // grid's coarsest, which is where it switches to the world map.
+    const minZoom = drawn !== layer && drawn.projection === 'bng' ? -1 : 0;
 
     return (
         <div className="relative h-full">
@@ -1125,7 +1152,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     key={drawn.projection}
                     center={[viewport.lat, viewport.lng]}
                     zoom={viewport.zoom}
-                    minZoom={0}
+                    minZoom={minZoom}
                     maxZoom={drawn.maxZoom}
                     crs={drawn.projection === 'bng' ? bngCrs : L.CRS.EPSG3857}
                     className="h-full w-full"
@@ -1138,6 +1165,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                 >
                     {/* A phone pinches to zoom, and the toolbar has that corner. */}
                     {!mobile && <ZoomControl position="bottomright"/>}
+                    <MinZoom zoom={minZoom}/>
                     <MapPersistence projection={drawn.projection} onMove={onMove}/>
                     {tracks && <WorkoutTracks/>}
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
@@ -1149,6 +1177,8 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         key={drawn.url}
                         url={tileUrl(drawn, accessToken)}
                         maxZoom={drawn.maxZoom}
+                        // Below zoom 0, only on the way out of the grid, the level 0 tiles are shrunk.
+                        minNativeZoom={0}
                         maxNativeZoom={drawn.maxNativeZoom}
                         tileSize={drawn.tileSize ?? 256}
                         zoomOffset={drawn.zoomOffset ?? 0}
