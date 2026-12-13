@@ -33,8 +33,6 @@ export interface DrapedLayer {
   // [west, south, east, north]. Keeps the map from asking a regional source for
   // tiles it does not have.
   bounds?: [number, number, number, number];
-  // Credit for the maps the tiles come from, as HTML.
-  attribution?: string;
 }
 
 // AWS Open Data's copy of the Mapzen elevation tiles: global, free, and needing no
@@ -95,7 +93,6 @@ function rasterSource(layer: DrapedLayer) {
     minzoom: layer.minzoom ?? 0,
     maxzoom: layer.maxzoom,
     ...(layer.bounds ? { bounds: layer.bounds } : {}),
-    ...(layer.attribution ? { attribution: layer.attribution } : {}),
   };
 }
 
