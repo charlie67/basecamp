@@ -2,6 +2,7 @@ import { useState, type ComponentType, type SVGProps } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from 'react-oidc-context';
 import { MapIcon, MountainIcon, SunriseIcon, SunsetIcon, UserIcon } from './icons.tsx';
+import { isNativeApp } from '../native.ts';
 
 interface NavItem {
   to: string;
@@ -23,11 +24,29 @@ const navLinks: NavItem[] = [
 const TAB_CLASS = 'flex flex-col items-center justify-center gap-1 text-xs';
 
 /**
+ * The page frame inside the iOS app. The app draws the tab bar, and signing out is
+ * in the app, so the page is just the page.
+ */
+function NativeLayout() {
+  return (
+    <div className="flex h-dvh flex-col bg-slate-950 text-slate-100">
+      <main className="relative min-h-0 flex-1">
+        <Outlet />
+      </main>
+    </div>
+  );
+}
+
+export default function Layout() {
+  return isNativeApp ? <NativeLayout /> : <WebLayout />;
+}
+
+/**
  * The page frame. On a desktop the pages are links in a header; on a phone they
  * move to a tab bar along the bottom, within reach of a thumb, and the map gets
  * the whole of the screen above it.
  */
-export default function Layout() {
+function WebLayout() {
   const auth = useAuth();
   const [accountOpen, setAccountOpen] = useState(false);
 
