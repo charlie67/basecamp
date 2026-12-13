@@ -16,6 +16,7 @@ import {CalendarIcon, CheckIcon, ChevronUpIcon, LayersIcon, LocateIcon, SpinnerI
 import type {DrapedLayer} from '../components/TerrainMap.tsx';
 import {rangeLabel} from '../lib/dateRanges.ts';
 import {useIsMobile} from '../lib/useIsMobile.ts';
+import {inBritain} from '../lib/britain.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
 import 'leaflet/dist/leaflet.css';
@@ -66,6 +67,10 @@ interface BaseLayer {
     // What the 3D view drapes over the terrain in this layer's place, which has to
     // be Web Mercator. Omitted where there is none, which keeps the layer 2D-only.
     terrain?: DrapedLayer;
+    // What the 2D map draws in this layer's place while the view is over Great
+    // Britain, when that is a British National Grid map. The map switches projection
+    // as the view comes and goes. See drawnLayer.
+    inBritain?: BaseLayer;
 }
 
 const BNG_MAX_ZOOM = resolutions.length - 1;
@@ -147,11 +152,13 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
 }
 
 // OS Outdoor in Great Britain, each country's national map where one is free to use,
-// and OpenTopoMap everywhere else, as one Web Mercator layer. It takes the place of a
-// British National Grid Outdoor layer, which could only ever show Great Britain. The backend picks the map
-// for each tile, so the layer itself is a single source. It serves to zoom 18 and
-// enlarges any map that stops short of that, so Leaflet only enlarges past 18.
-const TOPO_MAX_NATIVE_ZOOM = 18;
+// and OpenTopoMap everywhere else. Over Great Britain the 2D map is the British
+// National Grid Outdoor map it always was: the same tiles, in the same projection.
+// Everywhere else, and in 3D, it is one Web Mercator source, the backend picking
+// the map for each tile, with OS Outdoor's own Web Mercator tiles in Britain as the
+// 3D view always had. It serves to zoom 19, the deepest the 3D view asks for, and
+// enlarges any map that stops short of that.
+const TOPO_MAX_NATIVE_ZOOM = 19;
 const TOPO_ATTRIBUTION = [
     '© Crown copyright and database rights Ordnance Survey',
     'USGS',
@@ -177,6 +184,7 @@ const TOPO_LAYER: BaseLayer = withTerrain({
     maxNativeZoom: TOPO_MAX_NATIVE_ZOOM,
     authenticated: true,
     attribution: TOPO_ATTRIBUTION,
+    inBritain: osLayer('Topographic', 'Outdoor_27700', 'Outdoor_3857'),
 });
 
 const BASE_LAYERS: BaseLayer[] = [
@@ -256,10 +264,24 @@ function savedTerrain(layer: BaseLayer): boolean {
     return localStorage.getItem(TERRAIN_STORAGE_KEY) === 'true' && layer.terrain !== undefined;
 }
 
+// Where the map opens with nothing saved: Great Britain, whole.
+const DEFAULT_PLACE: Viewport = {lat: GB_CENTER[0], lng: GB_CENTER[1], zoom: DEFAULT_ZOOM, projection: 'bng'};
+
+/**
+ * What the 2D map draws for a layer with the view at a place: its British National
+ * Grid form while the view is centred over Great Britain, and no further out than
+ * that grid's coarsest level, and the layer itself everywhere else.
+ */
+function drawnLayer(layer: BaseLayer, place: Viewport): BaseLayer {
+    if (!layer.inBritain) return layer;
+    const closeEnough = place.projection === 'bng' || place.zoom >= bngZoomToWeb(0, place.lat);
+    return closeEnough && inBritain(place.lat, place.lng) ? layer.inBritain : layer;
+}
+
 // The projection the map is actually drawn in: the 3D view is always Web
 // Mercator, whatever the layer's own 2D projection.
-function shownProjection(layer: BaseLayer, terrain: boolean): Projection {
-    return terrain ? 'web' : layer.projection;
+function shownProjection(layer: BaseLayer, terrain: boolean, place: Viewport): Projection {
+    return terrain ? 'web' : drawnLayer(layer, place).projection;
 }
 
 function savedViewport(): Viewport | null {
@@ -276,19 +298,12 @@ function savedViewport(): Viewport | null {
     return null;
 }
 
-function initialViewport(projection: Projection): Viewport {
-    const saved = savedViewport();
-    if (!saved) {
-        return {
-            lat: GB_CENTER[0],
-            lng: GB_CENTER[1],
-            zoom: convertZoom(DEFAULT_ZOOM, 'bng', projection, GB_CENTER[0]),
-            projection,
-        };
-    }
+function initialViewport(layer: BaseLayer, terrain: boolean): Viewport {
+    const place = savedViewport() ?? DEFAULT_PLACE;
+    const projection = shownProjection(layer, terrain, place);
     return {
-        ...saved,
-        zoom: convertZoom(saved.zoom, saved.projection, projection, saved.lat),
+        ...place,
+        zoom: convertZoom(place.zoom, place.projection, projection, place.lat),
         projection,
     };
 }
@@ -945,18 +960,42 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
     const [terrain, setTerrain] = useState(() => savedTerrain(savedLayer()));
     const [viewport, setViewport] = useState(() => {
         const initial = savedLayer();
-        return initialViewport(shownProjection(initial, savedTerrain(initial)));
+        return initialViewport(initial, savedTerrain(initial));
     });
     const accessToken = useAccessToken();
 
     // Tracks the live view so a projection switch can carry it across, without
     // re-rendering the map on every pan.
     const viewportRef = useRef(viewport);
+    // The layer and 3D setting, for the move handler, which outlives renders.
+    const layerRef = useRef(layer);
+    const terrainRef = useRef(terrain);
+    useEffect(() => {
+        layerRef.current = layer;
+        terrainRef.current = terrain;
+    }, [layer, terrain]);
 
+    // Carries the live view into a newly mounted map, converting its zoom if that
+    // map is drawn in the other projection.
+    const remountIn = useCallback((projection: Projection) => {
+        const {lat, lng, zoom, projection: from} = viewportRef.current;
+        const converted: Viewport = {lat, lng, zoom: convertZoom(zoom, from, projection, lat), projection};
+        viewportRef.current = converted;
+        setViewport(converted);
+        setReady(false);
+    }, []);
+
+    // A layer with a British National Grid form changes projection as the view
+    // comes to Great Britain or leaves it, once a move has finished.
     const onMove = useCallback((next: Viewport) => {
         localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify(next));
         viewportRef.current = next;
-    }, []);
+        if (terrainRef.current) return;
+        const projection = drawnLayer(layerRef.current, next).projection;
+        if (projection !== next.projection) {
+            remountIn(projection);
+        }
+    }, [remountIn]);
 
     const onTerrainMove = useCallback((lat: number, lng: number, zoom: number) => {
         onMove({lat, lng, zoom, projection: 'web'});
@@ -978,22 +1017,13 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
         renewIfExpired();
     }, [accessToken]);
 
-    // Carries the live view into a newly mounted map, converting its zoom if that
-    // map is drawn in the other projection.
-    const remountIn = (projection: Projection) => {
-        const {lat, lng, zoom, projection: from} = viewportRef.current;
-        const converted: Viewport = {lat, lng, zoom: convertZoom(zoom, from, projection, lat), projection};
-        viewportRef.current = converted;
-        setViewport(converted);
-        setReady(false);
-    };
-
     const selectLayer = (next: BaseLayer) => {
         if (terrain && !next.terrain) return;
         localStorage.setItem(LAYER_STORAGE_KEY, next.name);
         // In 3D every layer is Web Mercator, so the 3D map swaps it in place.
-        if (shownProjection(next, terrain) !== shownProjection(layer, terrain)) {
-            remountIn(shownProjection(next, terrain));
+        const place = viewportRef.current;
+        if (shownProjection(next, terrain, place) !== shownProjection(layer, terrain, place)) {
+            remountIn(shownProjection(next, terrain, place));
         }
         setLayer(next);
     };
@@ -1004,9 +1034,13 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
         const next = !terrain;
         if (next && !layer.terrain) return;
         localStorage.setItem(TERRAIN_STORAGE_KEY, String(next));
-        remountIn(shownProjection(layer, next));
+        remountIn(shownProjection(layer, next, viewportRef.current));
         setTerrain(next);
     };
+
+    // The 2D map's own layer, which for Topographic depends on where the view is. The
+    // viewport only changes on a remount, which is exactly when that can change.
+    const drawn = drawnLayer(layer, viewport);
 
     return (
         <div className="relative h-full">
@@ -1088,12 +1122,12 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                 <MapContainer
                     // Remounts the map when the projection changes; Leaflet cannot
                     // swap a live map's CRS.
-                    key={layer.projection}
+                    key={drawn.projection}
                     center={[viewport.lat, viewport.lng]}
                     zoom={viewport.zoom}
                     minZoom={0}
-                    maxZoom={layer.maxZoom}
-                    crs={layer.projection === 'bng' ? bngCrs : L.CRS.EPSG3857}
+                    maxZoom={drawn.maxZoom}
+                    crs={drawn.projection === 'bng' ? bngCrs : L.CRS.EPSG3857}
                     className="h-full w-full"
                     // Leaflet's own zoom control sits top-left, where it is drawn over
                     // the filter bar floating in the same corner. The map's controls
@@ -1104,21 +1138,21 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                 >
                     {/* A phone pinches to zoom, and the toolbar has that corner. */}
                     {!mobile && <ZoomControl position="bottomright"/>}
-                    <MapPersistence projection={layer.projection} onMove={onMove}/>
+                    <MapPersistence projection={drawn.projection} onMove={onMove}/>
                     {tracks && <WorkoutTracks/>}
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
                     {field && <ScoreFieldLayer field={field}/>}
-                    <LocateLayer projection={layer.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
-                    <FocusLayer projection={layer.projection} focus={focus}/>
+                    <LocateLayer projection={drawn.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
+                    <FocusLayer projection={drawn.projection} focus={focus}/>
                     {markers?.map((marker) => <MarkerItem key={marker.id} marker={marker} onSelect={onMarker}/>)}
                     <TileLayer
-                        key={layer.name}
-                        url={tileUrl(layer, accessToken)}
-                        maxZoom={layer.maxZoom}
-                        maxNativeZoom={layer.maxNativeZoom}
-                        tileSize={layer.tileSize ?? 256}
-                        zoomOffset={layer.zoomOffset ?? 0}
-                        attribution={layer.attribution}
+                        key={drawn.url}
+                        url={tileUrl(drawn, accessToken)}
+                        maxZoom={drawn.maxZoom}
+                        maxNativeZoom={drawn.maxNativeZoom}
+                        tileSize={drawn.tileSize ?? 256}
+                        zoomOffset={drawn.zoomOffset ?? 0}
+                        attribution={drawn.attribution}
                         eventHandlers={{tileerror: onTileError}}
                     />
                 </MapContainer>

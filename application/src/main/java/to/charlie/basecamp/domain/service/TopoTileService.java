@@ -40,8 +40,11 @@ public class TopoTileService {
 
 	public static final String MAP = "world";
 
-	/** The deepest zoom this layer serves. Every source either has it or is enlarged to it. */
-	static final int MAX_ZOOM = 18;
+	/**
+	 * The deepest zoom this layer serves. Every source either has it or is enlarged to it. It is
+	 * the deepest the 3D view asks for, where OS Outdoor has real tiles.
+	 */
+	static final int MAX_ZOOM = 19;
 
 	/** Below this a tile spans so much that one country's map would cover its neighbours too. */
 	private static final int NATIONAL_MIN_ZOOM = 8;

@@ -37,6 +37,15 @@ class TopoTileServiceTest {
 	@Test
 	void sources_whenPastANationalMapsDeepestZoom_thenStillThatMap() {
 		assertThat(maps(Set.of("US"), 18)).containsExactly("usgs-topo", "opentopomap");
+		assertThat(maps(Set.of("US"), 19)).containsExactly("usgs-topo", "opentopomap");
+	}
+
+	@Test
+	void sources_whenGreatBritainAtTheDeepestZoom_thenOsOutdoorsOwnTiles() {
+		// The 3D view asks for zoom 19 at its closest, and OS has real tiles there.
+		final Source os = TopoTileService.sources(Set.of("GB"), 19).getFirst();
+		assertThat(os.map()).isEqualTo("Outdoor_3857");
+		assertThat(os.maxZoom()).isGreaterThanOrEqualTo(19);
 	}
 
 	@Test
