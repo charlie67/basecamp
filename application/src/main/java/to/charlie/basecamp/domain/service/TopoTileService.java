@@ -24,7 +24,7 @@ import java.util.Set;
 
 /**
  * One topographic layer for the whole world: OS Outdoor in Great Britain, each country's own
- * national map where there is a free one, and Mapbox Outdoors everywhere else.
+ * national map where there is a free one, and OpenTopoMap everywhere else.
  * <p>
  * Each tile is taken whole from the first source whose region holds the tile's centre, so a
  * tile across a border shows one map, not a cut between two. The tiles come through
@@ -46,15 +46,6 @@ public class TopoTileService {
 	 */
 	static final int MAX_ZOOM = 19;
 
-	/** The Mapbox style that fills in wherever no national map does. */
-	static final String MAPBOX_OUTDOORS = "outdoors-v12";
-
-	/**
-	 * The deepest zoom Mapbox is asked for. Its 512px tiles carry a standard tile's detail one
-	 * zoom deeper, so this is real detail to {@link #MAX_ZOOM}.
-	 */
-	private static final int MAPBOX_MAX_ZOOM = MAX_ZOOM - 1;
-
 	/** Below this a tile spans so much that one country's map would cover its neighbours too. */
 	private static final int NATIONAL_MIN_ZOOM = 8;
 
@@ -62,27 +53,14 @@ public class TopoTileService {
 
 	/**
 	 * Where a source applies and which of its zooms it is used for. {@code region} is null for
-	 * everywhere. {@code maxZoom} is its deepest real tiles, in the source's own zooms, and
-	 * {@code upscaleTo} the deepest of this layer's zooms it is used for, enlarged past
-	 * {@code maxZoom}, before the next source takes over. {@code zoomOffset} is how many zooms
-	 * up the source's tile for one of ours is: 1 for Mapbox, whose 512px tile at zoom z is drawn
-	 * for the area four standard tiles at z + 1 cover, so each of ours is a quarter of one of its.
+	 * everywhere. {@code maxZoom} is its deepest real tiles and {@code upscaleTo} the deepest
+	 * zoom it is enlarged to before the next source takes over.
 	 */
-	record Source(ProviderEnum provider, String map, String region, int minZoom, int maxZoom, int upscaleTo,
-					int zoomOffset) {
+	record Source(ProviderEnum provider, String map, String region, int minZoom, int maxZoom, int upscaleTo) {
 
 		static Source national(final NationalMap map, final String region) {
-			return national(map, region, Math.max(map.getMaxZoom(), MAX_ZOOM));
-		}
-
-		static Source national(final NationalMap map, final String region, final int upscaleTo) {
 			return new Source(ProviderEnum.NATIONAL, map.getId(), region, NATIONAL_MIN_ZOOM, map.getMaxZoom(),
-							upscaleTo, 0);
-		}
-
-		/** The source's own zoom for a tile of ours at {@code z}: past its deepest, its deepest. */
-		int sourceZoom(final int z) {
-			return Math.max(0, Math.min(z - zoomOffset, maxZoom));
+							Math.max(map.getMaxZoom(), MAX_ZOOM));
 		}
 
 		boolean covers(final Set<String> regions, final int z) {
@@ -93,7 +71,7 @@ public class TopoTileService {
 	/** In order of preference. The regions are those in {@code national-map-coverage.json}. */
 	static final List<Source> SOURCES = List.of(
 					// OS publishes Outdoor in Web Mercator from zoom 7.
-					new Source(ProviderEnum.OS_MAPS, "Outdoor_3857", "GB", 7, 20, 20, 0),
+					new Source(ProviderEnum.OS_MAPS, "Outdoor_3857", "GB", 7, 20, 20),
 					Source.national(NationalMap.USGS_TOPO, "US"),
 					Source.national(NationalMap.SWISSTOPO, "CH"),
 					Source.national(NationalMap.KARTVERKET_TOPO, "NO"),
@@ -104,10 +82,11 @@ public class TopoTileService {
 					Source.national(NationalMap.NRCAN_TOPORAMA, "CA"),
 					Source.national(NationalMap.NSW_TOPO, "AU-NSW"),
 					Source.national(NationalMap.TASMAP_TOPO, "AU-TAS"),
-					// The 1:250k map is too coarse to enlarge, so past zoom 12 Mapbox Outdoors is better.
-					Source.national(NationalMap.GA_TOPO, "AU", NationalMap.GA_TOPO.getMaxZoom()),
-					// Mapbox's own 512px tiles, as the Satellite and Hybrid layers fetch theirs.
-					new Source(ProviderEnum.MAP_BOX, MAPBOX_OUTDOORS, null, 0, MAPBOX_MAX_ZOOM, MAX_ZOOM, 1));
+					// The 1:250k map is too coarse to enlarge, so past zoom 12 OpenTopoMap is better.
+					new Source(ProviderEnum.NATIONAL, NationalMap.GA_TOPO.getId(), "AU", NATIONAL_MIN_ZOOM,
+									NationalMap.GA_TOPO.getMaxZoom(), NationalMap.GA_TOPO.getMaxZoom()),
+					new Source(ProviderEnum.NATIONAL, NationalMap.OPENTOPOMAP.getId(), null, 0,
+									NationalMap.OPENTOPOMAP.getMaxZoom(), MAX_ZOOM));
 
 	private final MapTileService mapTileService;
 	private final NationalMapCoverage coverage;
@@ -139,15 +118,14 @@ public class TopoTileService {
 
 	/** The tile from one source, or null when that source has nothing usable. */
 	private ResponseEntity<byte[]> fetch(final Source source, final int z, final int x, final int y) {
-		final int sourceZ = source.sourceZoom(z);
-		final int depth = z - sourceZ;
-		if (depth == 0) {
+		final int depth = z - source.maxZoom();
+		if (depth <= 0) {
 			final ResponseEntity<byte[]> tile = mapTileService.getMapTile(source.provider(), source.map(), z, x, y);
 			return tile.getStatusCode().is2xxSuccessful() && tile.getBody() != null ? tile : null;
 		}
 
 		final ResponseEntity<byte[]> parent = mapTileService.getMapTile(source.provider(), source.map(),
-						sourceZ, x >> depth, y >> depth);
+						source.maxZoom(), x >> depth, y >> depth);
 		if (!parent.getStatusCode().is2xxSuccessful() || parent.getBody() == null) {
 			return null;
 		}
@@ -156,8 +134,7 @@ public class TopoTileService {
 
 	/**
 	 * The part of a tile {@code depth} zooms up that the tile at {@code x}, {@code y} covers,
-	 * as PNG. It is enlarged to a whole 256px tile where it is smaller than that, and otherwise
-	 * kept at the size it is, so a high-resolution tile stays sharp on a high-density screen.
+	 * enlarged to a whole tile, as PNG.
 	 */
 	static byte[] enlarge(final byte[] parent, final int depth, final int x, final int y) {
 		try {
@@ -170,13 +147,11 @@ public class TopoTileService {
 			final int left = (x & mask) * span;
 			final int top = (y & mask) * span;
 
-			final int size = Math.max(TILE_SIZE, span);
-
-			final BufferedImage tile = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+			final BufferedImage tile = new BufferedImage(TILE_SIZE, TILE_SIZE, BufferedImage.TYPE_INT_ARGB);
 			final Graphics2D graphics = tile.createGraphics();
 			try {
 				graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-				graphics.drawImage(source, 0, 0, size, size, left, top, left + span, top + span, null);
+				graphics.drawImage(source, 0, 0, TILE_SIZE, TILE_SIZE, left, top, left + span, top + span, null);
 			} finally {
 				graphics.dispose();
 			}
