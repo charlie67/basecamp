@@ -25,8 +25,20 @@ export const appConfig = {
   authEnabled: runtime.authEnabled ?? import.meta.env.VITE_AUTH_ENABLED !== 'false',
   authAuthority: runtime.authAuthority || import.meta.env.VITE_AUTH_AUTHORITY || '',
   authClientId: runtime.authClientId || import.meta.env.VITE_AUTH_CLIENT_ID || '',
-  apiBase: runtime.apiBase || import.meta.env.VITE_API_BASE || '/api',
+  apiBase: nativeApiBase(runtime.apiBase || import.meta.env.VITE_API_BASE || '/api'),
 };
+
+// Inside the iOS app the site is served from the app's own address, which passes
+// API calls to the server (and answers them from what it saved when offline). So
+// the API has to be on that same address: keep only the path of an absolute base.
+function nativeApiBase(base: string): string {
+  if (!(window as { __BASECAMP_NATIVE__?: unknown }).__BASECAMP_NATIVE__) return base;
+  try {
+    return new URL(base).pathname.replace(/\/$/, '') || '/api';
+  } catch {
+    return base;
+  }
+}
 
 if (appConfig.authEnabled && !appConfig.authAuthority) {
   console.error(

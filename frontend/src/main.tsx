@@ -5,10 +5,12 @@ import './index.css';
 import App from './App.tsx';
 import { oidcConfig } from './auth/oidcConfig.ts';
 import { appConfig } from './config.ts';
+import { isNativeApp } from './native.ts';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {appConfig.authEnabled ? (
+    {/* In the iOS app the app signs in, not the page; see native.ts. */}
+    {appConfig.authEnabled && !isNativeApp ? (
       <AuthProvider {...oidcConfig}>
         <App />
       </AuthProvider>

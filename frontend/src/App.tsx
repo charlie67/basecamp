@@ -1,12 +1,14 @@
-import {useCallback, useEffect, useRef} from 'react';
-import {BrowserRouter, Navigate, Route, Routes} from 'react-router-dom';
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
 import {useAuth} from 'react-oidc-context';
 import Layout from './components/Layout.tsx';
 import MapPage from './pages/MapPage.tsx';
 import SunsetPage from './pages/SunsetPage.tsx';
 import WeatherPage from './pages/WeatherPage.tsx';
+import OfflineAreaPage from './pages/OfflineAreaPage.tsx';
 import {setAccessToken, setRenewHandler, useAccessToken} from './auth/token.ts';
 import {appConfig} from './config.ts';
+import {isNativeApp, reportNativeRoute, startNativeSession} from './native.ts';
 
 function Splash({label, onRetry}: { label: string; onRetry?: () => void }) {
     return (
@@ -25,9 +27,30 @@ function Splash({label, onRetry}: { label: string; onRetry?: () => void }) {
     );
 }
 
+// In the iOS app: lets the app's tab bar move between the pages, and keeps it on
+// the right tab when the page moves by itself.
+function NativeRouteBridge() {
+    const navigate = useNavigate();
+    const {pathname} = useLocation();
+
+    useEffect(() => {
+        window.__basecampNavigate = (path: string) => navigate(path);
+        return () => {
+            delete window.__basecampNavigate;
+        };
+    }, [navigate]);
+
+    useEffect(() => {
+        reportNativeRoute(pathname);
+    }, [pathname]);
+
+    return null;
+}
+
 function AppRoutes() {
     return (
         <BrowserRouter>
+            {isNativeApp && <NativeRouteBridge/>}
             <Routes>
                 <Route element={<Layout/>}>
                     <Route path="/map" element={<MapPage/>}/>
@@ -35,6 +58,8 @@ function AppRoutes() {
                     <Route path="/sunrise" element={<SunsetPage key="sunrise" event="sunrise"/>}/>
                     <Route path="/sunset" element={<SunsetPage key="sunset" event="sunset"/>}/>
                     <Route path="/weather" element={<WeatherPage/>}/>
+                    {/* The iOS app's Settings opens this to pick an area to download. */}
+                    {isNativeApp && <Route path="/offline/new" element={<OfflineAreaPage/>}/>}
                 </Route>
                 <Route path="*" element={<Navigate to="/map" replace/>}/>
             </Routes>
@@ -95,7 +120,22 @@ function AuthGate() {
     return <AppRoutes/>;
 }
 
+// In the iOS app the app has already signed in: wait for it to hand over a token
+// rather than sending the page to Authentik.
+function NativeGate() {
+    const [ready, setReady] = useState(false);
+
+    useEffect(() => {
+        void startNativeSession().finally(() => setReady(true));
+    }, []);
+
+    return ready ? <AppRoutes/> : <Splash label="Loading…"/>;
+}
+
 export default function App() {
+    if (isNativeApp) {
+        return <NativeGate/>;
+    }
     if (!appConfig.authEnabled) {
         return <AppRoutes/>;
     }
