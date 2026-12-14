@@ -26,7 +26,7 @@ public class NationalMapApiClient {
 		this.restClient = RestClient.builder()
 						.requestFactory(requestFactory)
 						.observationRegistry(observationRegistry)
-						// Public tile servers, OpenTopoMap's in particular, ask that clients say what they are.
+						// Public tile servers ask that clients say what they are.
 						// NSW's firewall drops a bare name, so it is in the usual compatible form.
 						.defaultHeader(HttpHeaders.USER_AGENT, "Mozilla/5.0 (compatible; basecamp-tiles/1.0)")
 						.build();

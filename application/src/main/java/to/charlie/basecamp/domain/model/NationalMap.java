@@ -37,10 +37,7 @@ public enum NationalMap {
 					"https://services.thelist.tas.gov.au/arcgis/rest/services/Basemaps/Topographic/MapServer/tile/{z}/{y}/{x}"),
 	// Geoscience Australia's 1:250k national map, cached to zoom 12 only.
 	GA_TOPO("ga-topo", 12,
-					"https://services.ga.gov.au/gis/rest/services/Topographic_Base_Map/MapServer/tile/{z}/{y}/{x}"),
-	// Not a national map, but free worldwide and the one that fills in everywhere else.
-	OPENTOPOMAP("opentopomap", 17,
-					"https://tile.opentopomap.org/{z}/{x}/{y}.png");
+					"https://services.ga.gov.au/gis/rest/services/Topographic_Base_Map/MapServer/tile/{z}/{y}/{x}");
 
 	/** Half the width of the Web Mercator world, in metres. */
 	private static final double WEB_MERCATOR_HALF_WIDTH = 20037508.342789244;

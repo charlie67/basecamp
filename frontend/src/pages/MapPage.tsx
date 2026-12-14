@@ -159,7 +159,7 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
 }
 
 // OS's topographic map in Great Britain, each country's national map where one is
-// free to use, and OpenTopoMap everywhere else. Over Great Britain the 2D map is the
+// free to use, and Mapbox Outdoors everywhere else. Over Great Britain the 2D map is the
 // British National Grid Leisure map, the OS Explorer and Landranger maps, as the
 // Leisure layer always drew it: the same tiles, in the same projection. Everywhere
 // else, and in 3D, it is one Web Mercator source, the backend picking the map for
