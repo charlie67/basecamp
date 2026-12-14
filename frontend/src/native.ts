@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { getAccessToken, setAccessToken, setRenewHandler } from './auth/token.ts';
 
-// The Base Camp iOS app shows these pages in a web view, under its own tab bar, and
+// The BaseCamp iOS app shows these pages in a web view, under its own tab bar, and
 // signs in natively. It marks the pages before any script runs by setting
 // `window.__BASECAMP_NATIVE__`, and answers messages on the `basecamp` handler:
 //
