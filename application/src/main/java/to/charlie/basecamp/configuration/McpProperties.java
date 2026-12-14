@@ -33,5 +33,5 @@ public class McpProperties {
 	private List<String> scopes = List.of("openid", "profile", "email", "offline_access");
 
 	/** The name MCP clients may show for this server when asking to sign in. */
-	private String resourceName = "Basecamp";
+	private String resourceName = "BaseCamp";
 }
