@@ -6,7 +6,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Our own runners, the ones labelled docker: the tests start Postgres in Docker.
+    runs-on: [self-hosted, docker]
+    # Not for pull requests from forks: the repository is public, and a fork's code
+    # would run on our own machines.
+    if: github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
       - name: Checkout code

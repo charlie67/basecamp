@@ -14,10 +14,15 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Our own runners, the ones labelled docker.
+    runs-on: [self-hosted, docker]
 
-    # When triggered by the tagging workflow, only run if it succeeded
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # When triggered by the tagging workflow, only run if it succeeded. Pull requests
+    # from forks don't run: the repository is public, and a fork's code would run on
+    # our own machines.
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 
     permissions:
       contents: read
