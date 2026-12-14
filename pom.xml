@@ -15,7 +15,7 @@
 	<artifactId>basecamp</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>basecamp</name>
-	<description>Basecamp</description>
+	<description>BaseCamp</description>
 	<packaging>pom</packaging>
 
 	<modules>

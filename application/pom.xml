@@ -13,7 +13,7 @@
     <artifactId>basecamp-application</artifactId>
     <packaging>jar</packaging>
     <name>basecamp-application</name>
-    <description>Basecamp application backend using Spring Boot</description>
+    <description>BaseCamp application backend using Spring Boot</description>
 
     <properties>
         <mapstruct.version>1.6.3</mapstruct.version>

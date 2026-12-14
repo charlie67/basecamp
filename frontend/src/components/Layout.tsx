@@ -64,7 +64,7 @@ function WebLayout() {
     <div className="flex h-dvh flex-col bg-slate-950 text-slate-100">
       <header className="hidden items-center justify-between border-b border-slate-800 px-4 py-3 md:flex">
         <div className="flex items-center gap-6">
-          <span className="text-lg font-semibold">Base Camp</span>
+          <span className="text-lg font-semibold">BaseCamp</span>
           <nav className="flex gap-1">
             {navLinks.map((link) => (
               <NavLink

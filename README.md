@@ -1,4 +1,4 @@
-# Base Camp
+# BaseCamp
 
 ## MCP server
 
@@ -30,7 +30,7 @@ For this to work:
   `https://basecamp.example.com/api`. The backend sits behind Caddy and TLS, so it cannot work
   out its own public address, and the metadata has to name it.
 - **Register the MCP client in Authentik.** Authentik has no dynamic client registration, so
-  MCP clients use a client ID registered ahead of time. The simplest is the site's own Basecamp
+  MCP clients use a client ID registered ahead of time. The simplest is the site's own BaseCamp
   OAuth2 provider (a public client): add the MCP client's redirect URI to it, as below. Using
   the same provider means the tokens have the issuer the backend already trusts. If the
   provider does not yet give refresh tokens, add the `offline_access` scope mapping to it so
@@ -52,7 +52,7 @@ Run `/mcp` in Claude Code and choose to authenticate; it opens Authentik in the 
 
 Add `https://claude.ai/api/mcp/auth_callback` to the provider's redirect URIs. Then in
 Settings → Connectors, add a custom connector with the URL
-`https://basecamp.example.com/api/mcp`, and under its advanced settings give the Basecamp
+`https://basecamp.example.com/api/mcp`, and under its advanced settings give the BaseCamp
 client ID.
 
 ### Configuration
