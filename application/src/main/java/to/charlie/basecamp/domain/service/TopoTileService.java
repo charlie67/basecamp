@@ -106,7 +106,7 @@ public class TopoTileService {
 					Source.national(NationalMap.TASMAP_TOPO, "AU-TAS"),
 					// The 1:250k map is too coarse to enlarge, so past zoom 12 Mapbox Outdoors is better.
 					Source.national(NationalMap.GA_TOPO, "AU", NationalMap.GA_TOPO.getMaxZoom()),
-					// The same tiles as the Mapbox Outdoors layer, so the two share the S3 cache.
+					// Mapbox's own 512px tiles, as the Satellite and Hybrid layers fetch theirs.
 					new Source(ProviderEnum.MAP_BOX, MAPBOX_OUTDOORS, null, 0, MAPBOX_MAX_ZOOM, MAX_ZOOM, 1));
 
 	private final MapTileService mapTileService;

@@ -185,7 +185,6 @@ const BASE_LAYERS: BaseLayer[] = [
     osLayer('Light', 'Light_27700', 'Light_3857'),
     mapboxLayer('Satellite', 'satellite-v9'),
     mapboxLayer('Hybrid', 'satellite-streets-v12'),
-    mapboxLayer('Mapbox Outdoors', 'outdoors-v12'),
     withTerrain({
         name: 'World',
         url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
