@@ -36,7 +36,7 @@ function describe(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
       return isNativeApp
-        ? 'Location is off for Base Camp. Allow it in Settings › Base Camp › Location and try again.'
+        ? 'Location is off for BaseCamp. Allow it in Settings › BaseCamp › Location and try again.'
         : 'Location is blocked for this site. Allow it in your browser settings and try again.';
     case error.POSITION_UNAVAILABLE:
       return 'Your location is not available right now.';
