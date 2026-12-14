@@ -8,7 +8,8 @@ on:
 jobs:
   build:
     name: Bump tag
-    runs-on: ubuntu-latest
+    # Our own runners, the ones labelled docker.
+    runs-on: [self-hosted, docker]
     permissions:
       contents: write
 
