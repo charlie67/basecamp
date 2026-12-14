@@ -23,21 +23,21 @@ class TopoTileServiceTest {
 	}
 
 	@Test
-	void sources_whenInGreatBritain_thenOsOutdoorThenOpenTopoMap() {
-		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_3857", "opentopomap");
+	void sources_whenInGreatBritain_thenOsOutdoorThenMapboxOutdoors() {
+		assertThat(maps(Set.of("GB"), 14)).containsExactly("Outdoor_3857", "outdoors-v12");
 		assertThat(TopoTileService.sources(Set.of("GB"), 14).getFirst().provider()).isEqualTo(ProviderEnum.OS_MAPS);
 	}
 
 	@Test
-	void sources_whenZoomedOut_thenOpenTopoMapOnly() {
-		assertThat(maps(Set.of("US"), 7)).containsExactly("opentopomap");
-		assertThat(maps(Set.of("US"), 8)).containsExactly("usgs-topo", "opentopomap");
+	void sources_whenZoomedOut_thenMapboxOutdoorsOnly() {
+		assertThat(maps(Set.of("US"), 7)).containsExactly("outdoors-v12");
+		assertThat(maps(Set.of("US"), 8)).containsExactly("usgs-topo", "outdoors-v12");
 	}
 
 	@Test
 	void sources_whenPastANationalMapsDeepestZoom_thenStillThatMap() {
-		assertThat(maps(Set.of("US"), 18)).containsExactly("usgs-topo", "opentopomap");
-		assertThat(maps(Set.of("US"), 19)).containsExactly("usgs-topo", "opentopomap");
+		assertThat(maps(Set.of("US"), 18)).containsExactly("usgs-topo", "outdoors-v12");
+		assertThat(maps(Set.of("US"), 19)).containsExactly("usgs-topo", "outdoors-v12");
 	}
 
 	@Test
@@ -50,18 +50,58 @@ class TopoTileServiceTest {
 
 	@Test
 	void sources_whenInNewSouthWales_thenTheStateMapBeforeTheNationalOne() {
-		assertThat(maps(Set.of("AU-NSW", "AU"), 10)).containsExactly("nsw-topo", "ga-topo", "opentopomap");
+		assertThat(maps(Set.of("AU-NSW", "AU"), 10)).containsExactly("nsw-topo", "ga-topo", "outdoors-v12");
 	}
 
 	@Test
-	void sources_whenAustraliaPastZoom12_thenOpenTopoMapRatherThanEnlarging() {
-		assertThat(maps(Set.of("AU"), 12)).containsExactly("ga-topo", "opentopomap");
-		assertThat(maps(Set.of("AU"), 13)).containsExactly("opentopomap");
+	void sources_whenAustraliaPastZoom12_thenMapboxOutdoorsRatherThanEnlarging() {
+		assertThat(maps(Set.of("AU"), 12)).containsExactly("ga-topo", "outdoors-v12");
+		assertThat(maps(Set.of("AU"), 13)).containsExactly("outdoors-v12");
 	}
 
 	@Test
-	void sources_whenNoNationalMap_thenOpenTopoMap() {
-		assertThat(maps(Set.of(), 14)).containsExactly("opentopomap");
+	void sources_whenNoNationalMap_thenMapboxOutdoors() {
+		assertThat(maps(Set.of(), 14)).containsExactly("outdoors-v12");
+	}
+
+	@Test
+	void sources_whenNoNationalMap_thenMapboxsTileOneZoomUp() {
+		final Source mapbox = TopoTileService.sources(Set.of(), 14).getFirst();
+		assertThat(mapbox.provider()).isEqualTo(ProviderEnum.MAP_BOX);
+		// Each of our tiles is a quarter of one of Mapbox's 512px tiles, down to our deepest zoom.
+		assertThat(mapbox.sourceZoom(14)).isEqualTo(13);
+		assertThat(mapbox.sourceZoom(TopoTileService.MAX_ZOOM)).isEqualTo(TopoTileService.MAX_ZOOM - 1);
+		assertThat(mapbox.sourceZoom(0)).isZero();
+	}
+
+	@Test
+	void sourceZoom_whenPastANationalMapsDeepestZoom_thenItsDeepest() {
+		final Source usgs = TopoTileService.sources(Set.of("US"), 18).getFirst();
+		assertThat(usgs.sourceZoom(14)).isEqualTo(14);
+		assertThat(usgs.sourceZoom(18)).isEqualTo(16);
+	}
+
+	@Test
+	void enlarge_whenAHighResolutionTileOneZoomUp_thenTheQuarterAtFullResolution() throws IOException {
+		// Mapbox's 512px tiles at @2x: 1024px.
+		final BufferedImage parent = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
+		for (int px = 0; px < 1024; px++) {
+			for (int py = 0; py < 1024; py++) {
+				parent.setRGB(px, py, new Color(px / 512 * 200, py / 512 * 200, 100).getRGB());
+			}
+		}
+		final ByteArrayOutputStream out = new ByteArrayOutputStream();
+		ImageIO.write(parent, "png", out);
+
+		// One zoom down, an odd x and even y is the top right quarter.
+		final BufferedImage tile = ImageIO.read(new ByteArrayInputStream(
+						TopoTileService.enlarge(out.toByteArray(), 1, 2 * 9 + 1, 2 * 4)));
+
+		assertThat(tile.getWidth()).isEqualTo(512);
+		assertThat(tile.getHeight()).isEqualTo(512);
+		final Color middle = new Color(tile.getRGB(256, 256));
+		assertThat(middle.getRed()).isEqualTo(200);
+		assertThat(middle.getGreen()).isZero();
 	}
 
 	@Test
