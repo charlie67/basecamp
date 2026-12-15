@@ -52,8 +52,8 @@ const coarsestScale = gridScale(0);
 bngCrs.scale = (zoom: number) => (zoom < 0 ? coarsestScale * 2 ** zoom : gridScale(zoom));
 bngCrs.zoom = (scale: number) => (scale < coarsestScale ? Math.log2(scale / coarsestScale) : gridZoom(scale));
 
-// A Leaflet map has exactly one CRS, and the OS raster layers we want (Leisure
-// in particular) are only published in British National Grid while every
+// A Leaflet map has exactly one CRS, and the OS raster layers we want are
+// published in British National Grid while every
 // worldwide open tile source is Web Mercator. So each base layer declares its
 // projection, and picking one from a different projection rebuilds the map.
 type Projection = 'bng' | 'web';
@@ -86,13 +86,11 @@ interface BaseLayer {
 
 const BNG_MAX_ZOOM = resolutions.length - 1;
 const WEB_MAX_ZOOM = 19;
-const LEISURE_MAX_NATIVE_ZOOM = 9;
 
 const OS_TILE_URL = `${appConfig.apiBase}/tiles/OS_MAPS/{layer}/{z}/{x}/{y}.png`;
 
 // OS publishes Outdoor, Road and Light in Web Mercator as well, from zoom 7 to 20
-// and over Great Britain alone. That is what lets them into the 3D view. Leisure
-// is British National Grid only, so Topographic's 3D view has Outdoor in Britain.
+// and over Great Britain alone. That is what lets them into the 3D view.
 const OS_WEB_MIN_ZOOM = 7;
 const OS_WEB_MAX_ZOOM = 20;
 const OS_WEB_BOUNDS: [number, number, number, number] = [-10.8, 49.5, 1.8, 61.5];
@@ -161,14 +159,14 @@ function mapboxLayer(name: string, styleId: string): BaseLayer {
     });
 }
 
-// OS's topographic map in Great Britain, each country's national map where one is
-// free to use, and OpenTopoMap everywhere else. Over Great Britain the 2D map is the
-// British National Grid Leisure map, the OS Explorer and Landranger maps, as the
-// Leisure layer always drew it: the same tiles, in the same projection. Everywhere
-// else, and in 3D, it is one Web Mercator source, the backend picking the map for
-// each tile. OS publishes no Leisure in Web Mercator, so in 3D Britain is OS
-// Outdoor's own Web Mercator tiles. It serves to zoom 19, the deepest the 3D view
-// asks for, and enlarges any map that stops short of that.
+// OS Outdoor in Great Britain, each country's national map where one is free to use,
+// and OpenTopoMap everywhere else. Over Great Britain the 2D map is the British
+// National Grid Outdoor map, as the Outdoor layer drew it before Topographic took its
+// place: the same tiles, in the same projection. Everywhere else, and in 3D, it is
+// one Web Mercator source, the backend picking the map for each tile, with OS
+// Outdoor's own Web Mercator tiles in Britain as the 3D view always had. It serves to
+// zoom 19, the deepest the 3D view asks for, and enlarges any map that stops short
+// of that.
 const TOPO_MAX_NATIVE_ZOOM = 19;
 
 const TOPO_LAYER: BaseLayer = withTerrain({
@@ -178,8 +176,7 @@ const TOPO_LAYER: BaseLayer = withTerrain({
     maxZoom: WEB_MAX_ZOOM,
     maxNativeZoom: TOPO_MAX_NATIVE_ZOOM,
     authenticated: true,
-    // Leisure stops at zoom level 9, and is enlarged past it.
-    inBritain: osLayer('Topographic', 'Leisure_27700', null, LEISURE_MAX_NATIVE_ZOOM),
+    inBritain: osLayer('Topographic', 'Outdoor_27700', 'Outdoor_3857'),
 });
 
 const BASE_LAYERS: BaseLayer[] = [

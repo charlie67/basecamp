@@ -9,7 +9,7 @@ import type { OfflineBounds, TileRange } from '../offline.ts';
 
 export interface TileTemplate {
   // The tile's address under the API's /tiles/, as `{z}/{x}/{y}` template, e.g.
-  // `OS_MAPS/Leisure_27700/{z}/{x}/{y}.png`. The app stores the tile under it.
+  // `OS_MAPS/Outdoor_27700/{z}/{x}/{y}.png`. The app stores the tile under it.
   path: string;
   crs: L.CRS;
   // Web Mercator wraps round the world and stops at 2^z tiles a side; the British
