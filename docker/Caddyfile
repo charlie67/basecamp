@@ -35,6 +35,16 @@
 
 	# Everything else -> the static frontend build.
 	handle {
+		# The build's own files have their content in their names, so they never
+		# change. Everything else, index.html and config.js among them, is checked
+		# with the server every time: with no Cache-Control at all, browsers and the
+		# iOS app treat a page as fresh for a tenth of its age, and go on loading the
+		# old site, and its old scripts, for hours after a deploy.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@notAssets not path /assets/*
+		header @notAssets Cache-Control "no-cache"
+
 		root * /srv/www
 		try_files {path} /index.html
 		file_server
