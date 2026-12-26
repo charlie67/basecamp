@@ -1,5 +1,13 @@
 # BaseCamp
 
+## Running without sign-in
+
+Set `AUTHENTIK_ENABLED=false` on the container to turn sign-in off everywhere: the API accepts
+requests without a token, the site opens without signing in, and `/config.js` tells the iOS app not
+to ask for it either. `AUTH_ISSUER_URI`, `FRONTEND_AUTH_AUTHORITY` and `FRONTEND_AUTH_CLIENT_ID`
+aren't needed then. Anyone who can reach the server can read and change everything on it, so only do
+this on a network you trust.
+
 ## MCP server
 
 The backend is also an [MCP](https://modelcontextprotocol.io) server, so AI assistants such as

@@ -20,8 +20,8 @@ import {inBritain} from '../lib/britain.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
 import {clearNativeFocus, isNativeApp, useNativeFocus} from '../native.ts';
-import {countRanges, tileRanges, type TileTemplate} from '../lib/offlineTiles.ts';
-import type {OfflineBounds, OfflineLayerRequest, TileGroup} from '../offline.ts';
+import {countRanges, outlineSamples, tileRanges, type TileTemplate} from '../lib/offlineTiles.ts';
+import type {OfflineBounds, OfflineLayerRequest, OutlinePoint, TileGroup} from '../offline.ts';
 import 'leaflet/dist/leaflet.css';
 
 // MapLibre is most of a megabyte, and only the 3D view needs it, so it is fetched
@@ -235,10 +235,10 @@ function tileTemplate(layer: BaseLayer): TileTemplate {
 // `deepest` is in the tile URL's own numbering. For Mapbox's 512-point tiles that
 // is one below the map's zoom (its zoomOffset), and a tile there covers what a
 // 256-point tile does at the same number, so the grid is the usual one.
-function tileGroup(layer: BaseLayer, bounds: OfflineBounds, deepest: number): TileGroup {
+function tileGroup(layer: BaseLayer, bounds: OfflineBounds, outline: OutlinePoint[] | null, deepest: number): TileGroup {
     const template = tileTemplate(layer);
     const last = Math.min(deepest, (layer.maxNativeZoom ?? layer.maxZoom) + (layer.zoomOffset ?? 0));
-    return {path: template.path, ranges: tileRanges(template, bounds, 0, last)};
+    return {path: template.path, ranges: tileRanges(template, bounds, outline, 0, last)};
 }
 
 /** A layer the area page offers to download, and what it would take. */
@@ -265,23 +265,30 @@ function offlineRequest(name: string, groups: [TileGroup, number][]): OfflineLay
  * the world map elsewhere; Road and Light only over Great Britain, as OS has
  * nothing else; and the Mapbox and OpenStreetMap layers anywhere.
  */
-export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[] {
-    const britain = inBritain((bounds.south + bounds.north) / 2, (bounds.west + bounds.east) / 2);
+export function offlineLayerChoices(bounds: OfflineBounds, outline: OutlinePoint[] | null = null): OfflineLayerChoice[] {
+    // What is framed on the screen goes by its middle, as the map itself does. A drawn
+    // area can be bigger than any one view of it, so it goes by everywhere it reaches:
+    // one that runs off Britain takes the world map as deep as the grid map.
+    const samples = outline
+        ? outlineSamples(outline)
+        : [{lat: (bounds.south + bounds.north) / 2, lng: (bounds.west + bounds.east) / 2}];
+    const britain = samples.some(({lat, lng}) => inBritain(lat, lng));
+    const beyond = !samples.every(({lat, lng}) => inBritain(lat, lng));
     return BASE_LAYERS.map((layer): OfflineLayerChoice => {
         if (layer === TOPO_LAYER) {
             const groups: [TileGroup, number][] = britain && layer.inBritain
                 ? [
-                    [tileGroup(layer.inBritain, bounds, OFFLINE_OS_DEEPEST), OS_TILE_BYTES],
-                    [tileGroup(layer, bounds, OFFLINE_OVERVIEW_DEEPEST), TOPO_TILE_BYTES],
+                    [tileGroup(layer.inBritain, bounds, outline, OFFLINE_OS_DEEPEST), OS_TILE_BYTES],
+                    [tileGroup(layer, bounds, outline, beyond ? OFFLINE_TOPO_DEEPEST : OFFLINE_OVERVIEW_DEEPEST), TOPO_TILE_BYTES],
                 ]
-                : [[tileGroup(layer, bounds, OFFLINE_TOPO_DEEPEST), TOPO_TILE_BYTES]];
+                : [[tileGroup(layer, bounds, outline, OFFLINE_TOPO_DEEPEST), TOPO_TILE_BYTES]];
             return {name: layer.name, request: offlineRequest(layer.name, groups), note: null};
         }
         if (layer.projection === 'bng' && layer.authenticated) {
             return britain
                 ? {
                     name: layer.name,
-                    request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_OS_DEEPEST), OS_TILE_BYTES]]),
+                    request: offlineRequest(layer.name, [[tileGroup(layer, bounds, outline, OFFLINE_OS_DEEPEST), OS_TILE_BYTES]]),
                     note: null,
                 }
                 : {name: layer.name, request: null, note: 'Only covers Great Britain'};
@@ -290,7 +297,7 @@ export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[]
             const tileBytes = MAPBOX_TILE_BYTES[layer.name] ?? 150_000;
             return {
                 name: layer.name,
-                request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_MAPBOX_DEEPEST), tileBytes]]),
+                request: offlineRequest(layer.name, [[tileGroup(layer, bounds, outline, OFFLINE_MAPBOX_DEEPEST), tileBytes]]),
                 note: null,
             };
         }
@@ -302,7 +309,7 @@ export function offlineLayerChoices(bounds: OfflineBounds): OfflineLayerChoice[]
         }
         return {
             name: layer.name,
-            request: offlineRequest(layer.name, [[tileGroup(layer, bounds, OFFLINE_TOPO_DEEPEST), OSM_TILE_BYTES]]),
+            request: offlineRequest(layer.name, [[tileGroup(layer, bounds, outline, OFFLINE_TOPO_DEEPEST), OSM_TILE_BYTES]]),
             note: null,
         };
     });
@@ -427,6 +434,18 @@ function MinZoom({zoom}: {zoom: number}) {
     return null;
 }
 
+// Leaflet only notices the window changing size, not a panel beside the map being
+// slid out of the way.
+function MapResize() {
+    const map = useMap();
+    useEffect(() => {
+        const observer = new ResizeObserver(() => map.invalidateSize({pan: false}));
+        observer.observe(map.getContainer());
+        return () => observer.disconnect();
+    }, [map]);
+    return null;
+}
+
 function MapPersistence({projection, onMove}: {projection: Projection; onMove: (viewport: Viewport) => void}) {
     const map = useMap();
     const setBounds = useWorkoutStore((state) => state.setBounds);
@@ -474,7 +493,8 @@ function LayerControl({active, terrain, onSelect, onToggleTerrain}: {
     active: BaseLayer;
     terrain: boolean;
     onSelect: (layer: BaseLayer) => void;
-    onToggleTerrain: () => void;
+    // Left out where the map only comes in 2D.
+    onToggleTerrain?: () => void;
 }) {
     return (
         <div className="rounded-lg border border-slate-700 bg-slate-900/90 p-1 shadow-lg backdrop-blur">
@@ -499,8 +519,8 @@ function LayerControl({active, terrain, onSelect, onToggleTerrain}: {
                     </button>
                 );
             })}
-            <div className="my-1 border-t border-slate-700"/>
-            <button
+            {onToggleTerrain && <div className="my-1 border-t border-slate-700"/>}
+            {onToggleTerrain && <button
                 type="button"
                 onClick={onToggleTerrain}
                 disabled={!active.terrain}
@@ -514,7 +534,7 @@ function LayerControl({active, terrain, onSelect, onToggleTerrain}: {
                 }`}
             >
                 3D terrain
-            </button>
+            </button>}
         </div>
     );
 }
@@ -524,7 +544,8 @@ function LayerSheet({active, terrain, onSelect, onToggleTerrain, onClose}: {
     active: BaseLayer;
     terrain: boolean;
     onSelect: (layer: BaseLayer) => void;
-    onToggleTerrain: () => void;
+    // Left out where the map only comes in 2D.
+    onToggleTerrain?: () => void;
     onClose: () => void;
 }) {
     return (
@@ -560,7 +581,7 @@ function LayerSheet({active, terrain, onSelect, onToggleTerrain, onClose}: {
                     );
                 })}
             </div>
-            <div className="mt-3 border-t border-slate-800 pt-3">
+            {onToggleTerrain && <div className="mt-3 border-t border-slate-800 pt-3">
                 <button
                     type="button"
                     role="switch"
@@ -579,7 +600,7 @@ function LayerSheet({active, terrain, onSelect, onToggleTerrain, onClose}: {
                         <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${terrain ? 'left-6' : 'left-1'}`}/>
                     </span>
                 </button>
-            </div>
+            </div>}
         </BottomSheet>
     );
 }
@@ -690,6 +711,9 @@ export interface MapFocus {
     // tall it is. Left out, the whole map.
     top?: number;
     height?: number;
+    // Pixels covered at the bottom of the map, by the toolbar say, in place of a
+    // height. Only the 2D map reads it.
+    bottom?: number;
     // Room left around the ground, in pixels. Left out, FOCUS_PADDING.
     padding?: number;
 }
@@ -705,7 +729,7 @@ function FocusLayer({projection, focus}: {projection: Projection; focus: MapFocu
     useEffect(() => {
         if (!focus) return;
         const top = focus.top ?? 0;
-        const below = Math.max(map.getSize().y - (top + (focus.height ?? map.getSize().y)), 0);
+        const below = focus.bottom ?? Math.max(map.getSize().y - (top + (focus.height ?? map.getSize().y)), 0);
         const padding = focus.padding ?? FOCUS_PADDING;
         map.fitBounds([[focus.south, focus.west], [focus.north, focus.east]], {
             paddingTopLeft: [padding, top + padding],
@@ -1054,13 +1078,17 @@ interface MapViewProps {
     // Things marked on the map, over everything else, and what to do when one is clicked.
     markers?: MapMarker[];
     onMarker?: (id: string) => void;
+    // Keeps the map in 2D, whatever was last chosen, and offers no 3D.
+    flat?: boolean;
+    // Leaflet layers of the page's own, drawn on the 2D map.
+    overlay?: ReactNode;
 }
 
 /**
  * The map itself: the base layers, the 2D and 3D views and the saved viewport,
  * shared by every page that shows one.
  */
-export function MapView({tracks, picked = null, onPick, field = null, children, toolbar, focus = null, markers, onMarker}: MapViewProps) {
+export function MapView({tracks, picked = null, onPick, field = null, children, toolbar, focus = null, markers, onMarker, flat = false, overlay}: MapViewProps) {
     const mobile = useIsMobile();
     const [ready, setReady] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
@@ -1074,10 +1102,10 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
         if (position) setFlyTo({lat: position.lat, lng: position.lng, zoom: LOCATE_ZOOM});
     }, [locate]);
     const [layer, setLayer] = useState(savedLayer);
-    const [terrain, setTerrain] = useState(() => savedTerrain(savedLayer()));
+    const [terrain, setTerrain] = useState(() => !flat && savedTerrain(savedLayer()));
     const [viewport, setViewport] = useState(() => {
         const initial = savedLayer();
-        return initialViewport(initial, savedTerrain(initial));
+        return initialViewport(initial, !flat && savedTerrain(initial));
     });
     const accessToken = useAccessToken();
 
@@ -1207,14 +1235,14 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                             active={layer}
                             terrain={terrain}
                             onSelect={selectLayer}
-                            onToggleTerrain={toggleTerrain}
+                            onToggleTerrain={flat ? undefined : toggleTerrain}
                             onClose={() => setLayersOpen(false)}
                         />
                     )}
                 </>
             ) : (
                 <div className="absolute right-3 top-3 z-[1000] flex flex-col items-stretch gap-2">
-                    <LayerControl active={layer} terrain={terrain} onSelect={selectLayer} onToggleTerrain={toggleTerrain}/>
+                    <LayerControl active={layer} terrain={terrain} onSelect={selectLayer} onToggleTerrain={flat ? undefined : toggleTerrain}/>
                     <LocateButton
                         label
                         onLocate={() => void onLocate()}
@@ -1271,12 +1299,14 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     {/* A phone pinches to zoom, and the toolbar has that corner. */}
                     {!mobile && <ZoomControl position="bottomright"/>}
                     <MinZoom zoom={minZoom}/>
+                    <MapResize/>
                     <MapPersistence projection={drawn.projection} onMove={onMove}/>
                     {tracks && <WorkoutTracks/>}
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
                     {field && <ScoreFieldLayer field={field}/>}
                     <LocateLayer projection={drawn.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
                     <FocusLayer projection={drawn.projection} focus={shownFocus}/>
+                    {overlay}
                     {markers?.map((marker) => <MarkerItem key={marker.id} marker={marker} onSelect={onMarker}/>)}
                     <TileLayer
                         key={drawn.url}

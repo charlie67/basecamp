@@ -13,6 +13,11 @@ export interface OfflineBounds {
   east: number;
 }
 
+export interface OutlinePoint {
+  lat: number;
+  lng: number;
+}
+
 /** The tiles x minX…maxX, y minY…maxY at zoom z, all included. */
 export interface TileRange {
   z: number;
@@ -36,8 +41,38 @@ export interface OfflineLayerRequest {
   estimatedBytes: number;
 }
 
-/** Hands an area to the app to download. Resolves once it has started. */
-export function downloadArea(area: { name: string; bounds: OfflineBounds; layers: OfflineLayerRequest[] }): Promise<string> {
+/** An area already on the phone, that the page was opened to add layers to. */
+export interface SavedArea {
+  id: string;
+  name: string;
+  bounds: OfflineBounds;
+  // The corners it was drawn with; null when it was framed on the screen.
+  outline: OutlinePoint[] | null;
+  // The names of the layers it has.
+  layers: string[];
+}
+
+/** The area the page was opened to add layers to, or null when it is for a new one. */
+export function areaToExtend(): Promise<SavedArea | null> {
+  // An app from before layers could be added doesn't know the question. WebKit hands
+  // over the app's "none" as undefined, not null.
+  return postNative<SavedArea | null | undefined>({ type: 'offline.area' }).then(
+    (area) => area ?? null,
+    () => null,
+  );
+}
+
+/**
+ * Hands an area to the app to download. Resolves once it has started. With
+ * `areaId`, the layers are added to that area instead of making a new one.
+ */
+export function downloadArea(area: {
+  name: string;
+  bounds: OfflineBounds;
+  outline: OutlinePoint[] | null;
+  layers: OfflineLayerRequest[];
+  areaId?: string;
+}): Promise<string> {
   return postNative<string>({ type: 'offline.download', ...area });
 }
 

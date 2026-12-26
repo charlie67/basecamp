@@ -11,17 +11,20 @@ const BRITAIN: [number, number][][] = [
     [[-13.44,57.57],[-13.53,57.4],[-13.71,57.35],[-13.88,57.43],[-13.94,57.62],[-13.86,57.78],[-13.77,57.84],[-13.66,57.85],[-13.49,57.75],[-13.44,57.57]],
 ];
 
-/** Whether a point is in or just off Great Britain. */
-export function inBritain(lat: number, lng: number): boolean {
+/** Whether a point is inside a ring of [lng, lat] corners. */
+export function inRing(ring: [number, number][], lat: number, lng: number): boolean {
     let inside = false;
-    for (const ring of BRITAIN) {
-        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-            const [xi, yi] = ring[i];
-            const [xj, yj] = ring[j];
-            if ((yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) {
-                inside = !inside;
-            }
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, yi] = ring[i];
+        const [xj, yj] = ring[j];
+        if ((yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) {
+            inside = !inside;
         }
     }
     return inside;
+}
+
+/** Whether a point is in or just off Great Britain. */
+export function inBritain(lat: number, lng: number): boolean {
+    return BRITAIN.some((ring) => inRing(ring, lat, lng));
 }
