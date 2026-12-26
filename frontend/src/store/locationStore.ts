@@ -14,16 +14,25 @@ export interface Located {
 interface LocationState {
   // The device's last known position, kept up to date while it is being watched.
   located: Located | null;
+  // The way the device faces, in degrees clockwise from true north. Null when that
+  // isn't known, and always outside the iOS app.
+  heading: number | null;
   locating: boolean;
   error: string | null;
   /**
    * Asks for the device's position, prompting for permission the first time.
    * Resolves with it, or null when it could not be had (the reason is in
    * `error`). The first success also starts a watch that moves the "you are
-   * here" dot as you walk. Kept in a store, not a page, so the dot and the watch
-   * stay on when you change tab.
+   * here" marker as you walk. Kept in a store, not a page, so the marker and the
+   * watch stay on when you change tab.
    */
   locate: () => Promise<Located | null>;
+  /**
+   * In the iOS app, starts that watch without being asked, if the app is already
+   * allowed the device's position, and otherwise as soon as it is. Never prompts,
+   * and does nothing in a browser.
+   */
+  follow: () => void;
   clearError: () => void;
 }
 
@@ -56,6 +65,7 @@ function fromPosition(position: GeolocationPosition): Located {
 }
 
 let watchId: number | null = null;
+let following = false;
 let errorTimer: number | undefined;
 
 export const useLocationStore = create<LocationState>((set) => {
@@ -70,26 +80,48 @@ export const useLocationStore = create<LocationState>((set) => {
     watchId = null;
   };
 
+  // The app's watch is kept, as it picks up again by itself if permission is
+  // given back in Settings.
+  const denied = () => {
+    if (!isNativeApp) stopWatching();
+    set({ located: null, heading: null });
+  };
+
+  const onPosition = (position: GeolocationPosition) => set({ located: fromPosition(position) });
+
   // Errors after the first fix are left alone, apart from permission being
   // taken away: a watch reports a timeout or a lost signal every so often, and
-  // the dot staying where it last was is the right answer to those.
+  // the marker staying where it last was is the right answer to those.
+  const onWatchError = (error: GeolocationPositionError) => {
+    if (error.code === error.PERMISSION_DENIED) denied();
+  };
+
+  if (isNativeApp) nativeGeolocation.onHeading((heading) => set({ heading }));
+
   const startWatching = () => {
     if (watchId !== null) return;
-    watchId = geolocation().watchPosition(
-      (position) => set({ located: fromPosition(position) }),
-      (error) => {
-        if (error.code !== error.PERMISSION_DENIED) return;
-        stopWatching();
-        set({ located: null });
-      },
-      { enableHighAccuracy: true, maximumAge: 10_000 },
-    );
+    watchId = geolocation().watchPosition(onPosition, onWatchError, { enableHighAccuracy: true, maximumAge: 10_000 });
   };
 
   return {
     located: null,
+    heading: null,
     locating: false,
     error: null,
+
+    follow: () => {
+      if (!isNativeApp || following) return;
+      following = true;
+      nativeGeolocation
+        .followPosition(onPosition, onWatchError)
+        .then((id) => {
+          // The locate button may have started a watch of its own meanwhile.
+          if (watchId === null) watchId = id;
+          else nativeGeolocation.clearWatch(id);
+        })
+        // An app from before this: the marker waits for the locate button.
+        .catch(() => undefined);
+    },
 
     clearError: () => set({ error: null }),
 
@@ -116,10 +148,7 @@ export const useLocationStore = create<LocationState>((set) => {
             resolve(located);
           },
           (error) => {
-            if (error.code === error.PERMISSION_DENIED) {
-              stopWatching();
-              set({ located: null });
-            }
+            if (error.code === error.PERMISSION_DENIED) denied();
             fail(describe(error));
             resolve(null);
           },

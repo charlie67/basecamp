@@ -12,7 +12,10 @@ import { getAccessToken, setAccessToken, setRenewHandler } from './auth/token.ts
 //
 //   { type: 'location.current' }    -> the device's position, from the app
 //   { type: 'location.watch' }      -> starts position updates, delivered to
-//   { type: 'location.stop' }          `window.__basecampLocation`; see nativeGeolocation
+//   { type: 'location.follow' }        `window.__basecampLocation`, and the way the
+//   { type: 'location.stop' }          device faces to `window.__basecampHeading`; see
+//                                      nativeGeolocation. `follow` never asks for
+//                                      permission: updates start once there is some
 //   { type: 'offline.*' }           -> downloaded map areas; see offline.ts
 //   { type: 'connectivity' }        -> whether the phone has a connection; changes
 //                                      arrive at `window.__basecampConnectivity`
@@ -39,6 +42,7 @@ declare global {
     __BASECAMP_NATIVE__?: { platform?: string };
     __basecampNavigate?: (path: string) => void;
     __basecampLocation?: (update: NativeLocationUpdate) => void;
+    __basecampHeading?: (update: { heading: number | null }) => void;
     __basecampConnectivity?: (online: boolean) => void;
     __basecampFocus?: (bounds: NativeFocus) => void;
     webkit?: { messageHandlers?: Record<string, NativeMessageHandler | undefined> };
@@ -274,6 +278,31 @@ export const nativeGeolocation = {
       void postNative({ type: 'location.watch' }).catch(() => undefined);
     }
     return id;
+  },
+
+  /**
+   * As `watchPosition`, but without asking for permission: positions come only
+   * once the app is allowed them. Rejects when the app is too old to do that.
+   */
+  async followPosition(onPosition: PositionCallback, onError?: PositionErrorCallback | null): Promise<number> {
+    const id = nextWatchId++;
+    watchers.set(id, { onPosition, onError });
+    window.__basecampLocation = deliver;
+    try {
+      await postNative({ type: 'location.follow' });
+    } catch (error) {
+      watchers.delete(id);
+      throw error;
+    }
+    return id;
+  },
+
+  /**
+   * The way the device faces, in degrees clockwise from true north, or null when
+   * it can't tell. Comes along with positions while they are being watched.
+   */
+  onHeading(listener: (heading: number | null) => void): void {
+    window.__basecampHeading = ({ heading }) => listener(heading);
   },
 
   clearWatch(id: number): void {
