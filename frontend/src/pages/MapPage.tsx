@@ -2,12 +2,12 @@ import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type 
 import proj4 from 'proj4';
 import 'proj4leaflet';
 import L from 'leaflet';
-import {MapContainer, TileLayer, Pane, Polyline, Circle, CircleMarker, Marker, ZoomControl, useMap, useMapEvent} from 'react-leaflet';
+import {MapContainer, TileLayer, Pane, Polyline, CircleMarker, Marker, ZoomControl, useMap, useMapEvent} from 'react-leaflet';
 import {appConfig} from '../config.ts';
 import {renewIfExpired, useAccessToken} from '../auth/token.ts';
 import type {Workout} from '../api/workouts.ts';
 import {useWorkoutStore} from '../store/workoutStore.ts';
-import {useLocationStore, type Located} from '../store/locationStore.ts';
+import {useLocationStore} from '../store/locationStore.ts';
 import WorkoutDetailPanel from '../components/WorkoutDetailPanel.tsx';
 import WorkoutFilterBar, {DateRangeSheet} from '../components/WorkoutFilterBar.tsx';
 import WorkoutPage, {WORKOUT_PAGE_MAP_TOP, WORKOUT_PAGE_MAP_HEIGHT} from '../components/WorkoutPage.tsx';
@@ -17,6 +17,7 @@ import type {DrapedLayer} from '../components/TerrainMap.tsx';
 import {rangeLabel} from '../lib/dateRanges.ts';
 import {useIsMobile} from '../lib/useIsMobile.ts';
 import {inBritain} from '../lib/britain.ts';
+import {createLocationMarker} from '../lib/locationMarker.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
 import {clearNativeFocus, isNativeApp, useNativeFocus} from '../native.ts';
@@ -46,11 +47,24 @@ const bngCrs = new L.Proj.CRS(
 // the Topographic layer zooming out over Britain at all. Carrying the scale on down,
 // halving it each level, lets that map go one level further out, where it hands
 // over to the world map. Other layers keep 0 as their furthest zoom.
+//
+// Carried on past the finest level too: a pinch runs over the map's deepest zoom
+// before springing back to it, and with no scale there Leaflet loses its place.
 const gridScale = bngCrs.scale.bind(bngCrs);
 const gridZoom = bngCrs.zoom.bind(bngCrs);
+const finestZoom = resolutions.length - 1;
 const coarsestScale = gridScale(0);
-bngCrs.scale = (zoom: number) => (zoom < 0 ? coarsestScale * 2 ** zoom : gridScale(zoom));
-bngCrs.zoom = (scale: number) => (scale < coarsestScale ? Math.log2(scale / coarsestScale) : gridZoom(scale));
+const finestScale = gridScale(finestZoom);
+bngCrs.scale = (zoom: number) => {
+    if (zoom < 0) return coarsestScale * 2 ** zoom;
+    if (zoom > finestZoom) return finestScale * 2 ** (zoom - finestZoom);
+    return gridScale(zoom);
+};
+bngCrs.zoom = (scale: number) => {
+    if (scale < coarsestScale) return Math.log2(scale / coarsestScale);
+    if (scale > finestScale) return finestZoom + Math.log2(scale / finestScale);
+    return gridZoom(scale);
+};
 
 // A Leaflet map has exactly one CRS, and the OS raster layers we want (Leisure
 // in particular) are only published in British National Grid while every
@@ -663,13 +677,81 @@ function LocateError() {
 }
 
 /**
- * The "you are here" dot with its accuracy ring, and the flight to it when the
- * locate button asks. The flight is handed back once made, so a remount for a
- * projection change does not fly there all over again.
+ * The "you are here" marker with its accuracy ring. Put on the map directly rather
+ * than as react-leaflet elements, which redraw on any render: Leaflet draws a
+ * shape moved during a zoom as if the zoom had finished, so it jumps away from its
+ * place until it has. Positions that come in during a zoom wait for its end.
  */
-function LocateLayer({projection, located, flyTo, onFlown}: {
+function LocationLayer() {
+    const map = useMap();
+
+    useEffect(() => {
+        const {element, setHeading} = createLocationMarker();
+        const marker = L.marker([0, 0], {
+            icon: L.divIcon({html: element, className: '', iconSize: [0, 0]}),
+            interactive: false,
+            keyboard: false,
+            // Under the markers that can be tapped.
+            zIndexOffset: -1000,
+        });
+        const ring = L.circle([0, 0], {
+            radius: 0,
+            interactive: false,
+            color: '#38bdf8',
+            weight: 1,
+            opacity: 0.6,
+            fillColor: '#38bdf8',
+            fillOpacity: 0.12,
+        });
+
+        let zooming = false;
+        const place = () => {
+            if (zooming) return;
+            const {located} = useLocationStore.getState();
+            if (!located) {
+                marker.remove();
+                ring.remove();
+                return;
+            }
+            ring.setLatLng([located.lat, located.lng]).setRadius(located.accuracy).addTo(map);
+            marker.setLatLng([located.lat, located.lng]).addTo(map);
+        };
+        const onZoomStart = () => {
+            zooming = true;
+        };
+        // Rather than zoomend, which a flight stopped part way by a touch never gets to.
+        const onMoveEnd = () => {
+            if (!zooming) return;
+            zooming = false;
+            place();
+        };
+
+        setHeading(useLocationStore.getState().heading);
+        place();
+        map.on('zoomstart', onZoomStart);
+        map.on('moveend', onMoveEnd);
+        const unsubscribe = useLocationStore.subscribe((state, previous) => {
+            if (state.heading !== previous.heading) setHeading(state.heading);
+            if (state.located !== previous.located) place();
+        });
+        return () => {
+            unsubscribe();
+            map.off('zoomstart', onZoomStart);
+            map.off('moveend', onMoveEnd);
+            marker.remove();
+            ring.remove();
+        };
+    }, [map]);
+
+    return null;
+}
+
+/**
+ * The flight to your location when the locate button asks. Handed back once made,
+ * so a remount for a projection change does not fly there all over again.
+ */
+function FlightLayer({projection, flyTo, onFlown}: {
     projection: Projection;
-    located: Located | null;
     flyTo: FlyTo | null;
     onFlown: () => void;
 }) {
@@ -682,23 +764,7 @@ function LocateLayer({projection, located, flyTo, onFlown}: {
         onFlown();
     }, [map, flyTo, onFlown, projection]);
 
-    if (!located) return null;
-    return (
-        <>
-            <Circle
-                center={[located.lat, located.lng]}
-                radius={located.accuracy}
-                interactive={false}
-                pathOptions={{color: '#38bdf8', weight: 1, opacity: 0.6, fillColor: '#38bdf8', fillOpacity: 0.12}}
-            />
-            <CircleMarker
-                center={[located.lat, located.lng]}
-                radius={7}
-                interactive={false}
-                pathOptions={{color: '#ffffff', weight: 3, fillColor: '#0ea5e9', fillOpacity: 1}}
-            />
-        </>
-    );
+    return null;
 }
 
 /**
@@ -1096,8 +1162,9 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
     const mobile = useIsMobile();
     const [ready, setReady] = useState(false);
     const [layersOpen, setLayersOpen] = useState(false);
-    const located = useLocationStore((state) => state.located);
     const locate = useLocationStore((state) => state.locate);
+    const follow = useLocationStore((state) => state.follow);
+    useEffect(() => follow(), [follow]);
     // Set by the locate button and cleared by whichever map makes the flight.
     const [flyTo, setFlyTo] = useState<FlyTo | null>(null);
     const onFlown = useCallback(() => setFlyTo(null), []);
@@ -1268,7 +1335,6 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         onPick={onPick}
                         field={field}
                         fieldOpacity={FIELD_OPACITY}
-                        located={located}
                         flyTo={flyTo}
                         onFlown={onFlown}
                         focus={shownFocus}
@@ -1308,7 +1374,8 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     {tracks && <WorkoutTracks/>}
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
                     {field && <ScoreFieldLayer field={field}/>}
-                    <LocateLayer projection={drawn.projection} located={located} flyTo={flyTo} onFlown={onFlown}/>
+                    <LocationLayer/>
+                    <FlightLayer projection={drawn.projection} flyTo={flyTo} onFlown={onFlown}/>
                     <FocusLayer projection={drawn.projection} focus={shownFocus}/>
                     {overlay}
                     {markers?.map((marker) => <MarkerItem key={marker.id} marker={marker} onSelect={onMarker}/>)}

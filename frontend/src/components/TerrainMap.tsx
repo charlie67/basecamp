@@ -5,10 +5,11 @@ import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
 import { appConfig } from '../config.ts';
 import { useAccessToken, getAccessToken } from '../auth/token.ts';
 import type { Workout } from '../api/workouts.ts';
+import { createLocationMarker } from '../lib/locationMarker.ts';
 import { fieldImage, type ScoreField } from '../lib/scoreField.ts';
 import { trackColor } from '../lib/trackColor.ts';
 import { useWorkoutStore } from '../store/workoutStore.ts';
-import type { Located } from '../store/locationStore.ts';
+import { useLocationStore } from '../store/locationStore.ts';
 import type { FlyTo, MapFocus, MapMarker } from '../pages/MapPage.tsx';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -161,10 +162,9 @@ interface TerrainMapProps {
   // Scores to colour the ground with, draped over the terrain like the base layer.
   field?: ScoreField | null;
   fieldOpacity?: number;
-  // The "you are here" dot, a flight to make there (handed back through
-  // `onFlown` once made), and ground to fit into a strip of the map, all as the
-  // 2D map takes them. Zooms are Leaflet-numbered.
-  located?: Located | null;
+  // A flight to make to your location (handed back through `onFlown` once made),
+  // and ground to fit into a strip of the map, both as the 2D map takes them.
+  // Zooms are Leaflet-numbered.
   flyTo?: FlyTo | null;
   onFlown?: () => void;
   focus?: MapFocus | null;
@@ -197,7 +197,6 @@ export default function TerrainMap({
   onPick,
   field = null,
   fieldOpacity = 1,
-  located = null,
   flyTo = null,
   onFlown,
   focus = null,
@@ -353,24 +352,13 @@ export default function TerrainMap({
               'circle-stroke-width': 3,
             },
           },
-          // A soft halo rather than the 2D map's accuracy ring: a circle of
+          // Under the "you are here" marker. A soft halo rather than the 2D map's accuracy ring: a circle of
           // metres would have to be drawn as a polygon to lie on the terrain.
           {
             id: 'located-halo',
             type: 'circle',
             source: LOCATED_SOURCE,
             paint: { 'circle-radius': 16, 'circle-color': '#38bdf8', 'circle-opacity': 0.25 },
-          },
-          {
-            id: 'located',
-            type: 'circle',
-            source: LOCATED_SOURCE,
-            paint: {
-              'circle-radius': 7,
-              'circle-color': '#0ea5e9',
-              'circle-stroke-color': '#ffffff',
-              'circle-stroke-width': 3,
-            },
           },
         ],
         terrain: { source: 'terrain', exaggeration: TERRAIN_EXAGGERATION },
@@ -489,12 +477,37 @@ export default function TerrainMap({
       ?.setData(picked ? { type: 'FeatureCollection', features: [point(picked.lng, picked.lat)] } : EMPTY);
   }, [map, picked]);
 
+  // The "you are here" marker, as on the 2D map. It turns with the map, so the
+  // arrow keeps its bearing on the ground, but stands up to the view: laid flat it
+  // would be a sliver when looking along a valley.
   useEffect(() => {
     if (!map) return;
-    map
-      .getSource<GeoJSONSource>(LOCATED_SOURCE)
-      ?.setData(located ? { type: 'FeatureCollection', features: [point(located.lng, located.lat)] } : EMPTY);
-  }, [map, located]);
+    const { element, setHeading } = createLocationMarker();
+    const marker = new Marker({ element, anchor: 'center', rotationAlignment: 'map', pitchAlignment: 'viewport', subpixelPositioning: true });
+    const place = () => {
+      const { located } = useLocationStore.getState();
+      map
+        .getSource<GeoJSONSource>(LOCATED_SOURCE)
+        ?.setData(located ? { type: 'FeatureCollection', features: [point(located.lng, located.lat)] } : EMPTY);
+      if (!located) {
+        marker.remove();
+        return;
+      }
+      marker.setLngLat([located.lng, located.lat]);
+      // Adding it again would take it off the page and put it back.
+      if (!element.isConnected) marker.addTo(map);
+    };
+    setHeading(useLocationStore.getState().heading);
+    place();
+    const unsubscribe = useLocationStore.subscribe((state, previous) => {
+      if (state.heading !== previous.heading) setHeading(state.heading);
+      if (state.located !== previous.located) place();
+    });
+    return () => {
+      unsubscribe();
+      marker.remove();
+    };
+  }, [map]);
 
   // Only ever zooms in to get there, as on the 2D map, and keeps the tilt.
   useEffect(() => {
