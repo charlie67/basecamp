@@ -17,6 +17,7 @@ import type {DrapedLayer} from '../components/TerrainMap.tsx';
 import {rangeLabel} from '../lib/dateRanges.ts';
 import {useIsMobile} from '../lib/useIsMobile.ts';
 import {inBritain} from '../lib/britain.ts';
+import {ROTATE_PANE} from '../lib/mapRotation.ts';
 import {createLocationMarker} from '../lib/locationMarker.ts';
 import {paintField, type ScoreField} from '../lib/scoreField.ts';
 import {trackColor} from '../lib/trackColor.ts';
@@ -347,6 +348,8 @@ interface Viewport {
     lng: number;
     zoom: number;
     projection: Projection;
+    // Degrees the map is turned clockwise on the screen, 0 being north up.
+    bearing: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -395,7 +398,7 @@ function savedTerrain(layer: BaseLayer): boolean {
 }
 
 // Where the map opens with nothing saved: Great Britain, whole.
-const DEFAULT_PLACE: Viewport = {lat: GB_CENTER[0], lng: GB_CENTER[1], zoom: DEFAULT_ZOOM, projection: 'bng'};
+const DEFAULT_PLACE: Viewport = {lat: GB_CENTER[0], lng: GB_CENTER[1], zoom: DEFAULT_ZOOM, projection: 'bng', bearing: 0};
 
 /**
  * What the 2D map draws for a layer with the view at a place: its British National
@@ -420,11 +423,17 @@ function savedViewport(): Viewport | null {
     try {
         const raw = localStorage.getItem(VIEWPORT_STORAGE_KEY);
         if (!raw) return null;
-        const {lat, lng, zoom, projection} = JSON.parse(raw);
+        const {lat, lng, zoom, projection, bearing} = JSON.parse(raw);
         if (typeof lat === 'number' && typeof lng === 'number' && typeof zoom === 'number') {
             // Viewports written before the world layer existed have no
             // projection recorded, and were always British National Grid.
-            return {lat, lng, zoom, projection: projection === 'web' ? 'web' : 'bng'};
+            return {
+                lat,
+                lng,
+                zoom,
+                projection: projection === 'web' ? 'web' : 'bng',
+                bearing: typeof bearing === 'number' ? bearing : 0,
+            };
         }
     } catch { /* ignore */ }
     return null;
@@ -464,7 +473,32 @@ function MapResize() {
     return null;
 }
 
-function MapPersistence({projection, onMove}: {projection: Projection; onMove: (viewport: Viewport) => void}) {
+/**
+ * The compass: it shows which way north is, turns the map when dragged and puts
+ * north back at the top when clicked. On a phone, where two fingers turn the map,
+ * it only appears once the map is turned.
+ */
+function Compass({mobile}: {mobile: boolean}) {
+    const map = useMap();
+    useEffect(() => {
+        const control = L.control.rotate({
+            position: mobile ? 'topright' : 'bottomright',
+            closeOnZeroBearing: mobile,
+            visualizePitch: false,
+        });
+        control.addTo(map);
+        return () => {
+            control.remove();
+        };
+    }, [map, mobile]);
+    return null;
+}
+
+function MapPersistence({projection, onMove, onTurn}: {
+    projection: Projection;
+    onMove: (viewport: Viewport) => void;
+    onTurn: (bearing: number) => void;
+}) {
     const map = useMap();
     const setBounds = useWorkoutStore((state) => state.setBounds);
 
@@ -482,12 +516,20 @@ function MapPersistence({projection, onMove}: {projection: Projection; onMove: (
         };
 
         let timer: number | undefined;
-        const onMoveEnd = () => {
-            const {lat, lng} = map.getCenter();
-            onMove({lat, lng, zoom: map.getZoom(), projection});
-
+        const publishSoon = () => {
             window.clearTimeout(timer);
             timer = window.setTimeout(publishBounds, BOUNDS_DEBOUNCE_MS);
+        };
+        const onMoveEnd = () => {
+            const {lat, lng} = map.getCenter();
+            onMove({lat, lng, zoom: map.getZoom(), projection, bearing: map.getBearing()});
+            publishSoon();
+        };
+        // Turning the map brings other ground into its corners, but is no move: it
+        // also happens part way through a pinch, before the view has settled.
+        const onRotate = () => {
+            onTurn(map.getBearing());
+            publishSoon();
         };
 
         // The first load has to be scoped too, or the map would fetch the whole
@@ -495,11 +537,13 @@ function MapPersistence({projection, onMove}: {projection: Projection; onMove: (
         publishBounds();
 
         map.on('moveend', onMoveEnd);
+        map.on('rotate', onRotate);
         return () => {
             window.clearTimeout(timer);
             map.off('moveend', onMoveEnd);
+            map.off('rotate', onRotate);
         };
-    }, [map, projection, onMove, setBounds]);
+    }, [map, projection, onMove, onTurn, setBounds]);
     return null;
 }
 
@@ -626,6 +670,9 @@ function LayerSheet({active, terrain, onSelect, onToggleTerrain, onClose}: {
 // How close the map comes in on your location, in Web Mercator zoom numbering:
 // close enough to see the paths around you. It never zooms out to get there.
 const LOCATE_ZOOM = 15;
+// How long the flight there takes, in seconds, however far it is. Left to itself, the
+// map takes longer the further it goes.
+const LOCATE_SECONDS = 1;
 
 /** Where the map should fly to, zoom in Leaflet's Web Mercator numbering. */
 export interface FlyTo {
@@ -691,6 +738,8 @@ function LocationLayer() {
             icon: L.divIcon({html: element, className: '', iconSize: [0, 0]}),
             interactive: false,
             keyboard: false,
+            // The heading is from north, wherever that is on the screen.
+            rotateWithView: true,
             // Under the markers that can be tapped.
             zIndexOffset: -1000,
         });
@@ -760,7 +809,9 @@ function FlightLayer({projection, flyTo, onFlown}: {
     useEffect(() => {
         if (!flyTo) return;
         const target = convertZoom(flyTo.zoom, 'web', projection, flyTo.lat);
-        map.flyTo([flyTo.lat, flyTo.lng], Math.min(Math.max(map.getZoom(), target), map.getMaxZoom()));
+        map.flyTo([flyTo.lat, flyTo.lng], Math.min(Math.max(map.getZoom(), target), map.getMaxZoom()), {
+            duration: LOCATE_SECONDS,
+        });
         onFlown();
     }, [map, flyTo, onFlown, projection]);
 
@@ -801,11 +852,23 @@ function FocusLayer({projection, focus}: {projection: Projection; focus: MapFocu
         const top = focus.top ?? 0;
         const below = focus.bottom ?? Math.max(map.getSize().y - (top + (focus.height ?? map.getSize().y)), 0);
         const padding = focus.padding ?? FOCUS_PADDING;
-        map.fitBounds([[focus.south, focus.west], [focus.north, focus.east]], {
-            paddingTopLeft: [padding, top + padding],
-            paddingBottomRight: [padding, below + padding],
-            maxZoom: convertZoom(FOCUS_MAX_ZOOM, 'web', projection, (focus.south + focus.north) / 2),
-        });
+        const topLeft = L.point(padding, top + padding);
+        const bottomRight = L.point(padding, below + padding);
+        const bounds = L.latLngBounds([focus.south, focus.west], [focus.north, focus.east]);
+        const zoom = Math.min(
+            map.getBoundsZoom(bounds, false, topLeft.add(bottomRight)),
+            convertZoom(FOCUS_MAX_ZOOM, 'web', projection, bounds.getCenter().lat),
+        );
+        // Not fitBounds, which shifts the ground clear of the padding as if north were
+        // up. The shift is one across the screen, so it has to be turned with the map.
+        const shift = map
+            .containerPointToLayerPoint(bottomRight.subtract(topLeft).divideBy(2))
+            .subtract(map.containerPointToLayerPoint([0, 0]));
+        const middle = map
+            .project(bounds.getSouthWest(), zoom)
+            .add(map.project(bounds.getNorthEast(), zoom))
+            .divideBy(2);
+        map.setView(map.unproject(middle.add(shift), zoom), zoom);
     }, [map, focus, projection]);
 
     return null;
@@ -973,7 +1036,7 @@ function WorkoutTracks() {
         <>
             <MapClickClear onClear={() => selectWorkout(null)}/>
             {/* Between the tiles (200) and the default overlay pane (400). */}
-            <Pane name={CASING_PANE} style={{zIndex: 350}}>
+            <Pane name={CASING_PANE} pane={ROTATE_PANE} style={{zIndex: 350}}>
                 {ordered.map(({workout}) => (
                     <TrackCasing
                         key={workout.id}
@@ -1008,6 +1071,7 @@ const FIELD_SCALE = 4;
 const FIELD_PADDING = 0.25;
 // See-through enough to read the map under it, even where the colour is solid.
 const FIELD_OPACITY = 0.65;
+const FIELD_TURN_DEBOUNCE_MS = 100;
 
 /**
  * Colours the map by a field of scores. Drawn on a canvas of its own rather than
@@ -1019,7 +1083,7 @@ function ScoreFieldLayer({field}: {field: ScoreField}) {
     const map = useMap();
 
     useEffect(() => {
-        const pane = map.getPane(FIELD_PANE) ?? map.createPane(FIELD_PANE);
+        const pane = map.getPane(FIELD_PANE) ?? map.createPane(FIELD_PANE, map.getPane(ROTATE_PANE));
         // Between the tiles (200) and everything drawn over them.
         pane.style.zIndex = '250';
         pane.style.pointerEvents = 'none';
@@ -1030,24 +1094,40 @@ function ScoreFieldLayer({field}: {field: ScoreField}) {
 
         const draw = () => {
             const size = map.getSize();
-            const left = -size.x * FIELD_PADDING;
-            const top = -size.y * FIELD_PADDING;
-            canvas.width = Math.ceil((size.x * (1 + 2 * FIELD_PADDING)) / FIELD_SCALE);
-            canvas.height = Math.ceil((size.y * (1 + 2 * FIELD_PADDING)) / FIELD_SCALE);
+            const padding = size.multiplyBy(FIELD_PADDING);
+            const far = size.add(padding);
+            // The canvas turns with the map, so on a turned map it takes a bigger one,
+            // square to the ground, to cover the viewport.
+            const area = L.bounds(
+                [[-padding.x, -padding.y], [far.x, -padding.y], [-padding.x, far.y], [far.x, far.y]].map(([x, y]) =>
+                    map.containerPointToLayerPoint([x, y])),
+            );
+            const corner = area.min!.round();
+            canvas.width = Math.ceil(area.getSize().x / FIELD_SCALE);
+            canvas.height = Math.ceil(area.getSize().y / FIELD_SCALE);
             canvas.style.width = `${canvas.width * FIELD_SCALE}px`;
             canvas.style.height = `${canvas.height * FIELD_SCALE}px`;
             // The pane moves with the map as it is dragged, so the canvas is put
             // back over the viewport each time it is repainted.
-            L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([left, top]));
+            L.DomUtil.setPosition(canvas, corner);
             paintField(canvas, field, (x, y) => {
-                const {lat, lng} = map.containerPointToLatLng([left + x * FIELD_SCALE, top + y * FIELD_SCALE]);
+                const {lat, lng} = map.layerPointToLatLng([corner.x + x * FIELD_SCALE, corner.y + y * FIELD_SCALE]);
                 return [lat, lng];
             });
+        };
+        // Once the turning pauses, as painting is too slow for every step of it.
+        let timer: number | undefined;
+        const onRotate = () => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(draw, FIELD_TURN_DEBOUNCE_MS);
         };
 
         draw();
         map.on('moveend', draw);
+        map.on('rotate', onRotate);
         return () => {
+            window.clearTimeout(timer);
+            map.off('rotate', onRotate);
             map.off('moveend', draw);
             canvas.remove();
         };
@@ -1206,8 +1286,8 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
     // Carries the live view into a newly mounted map, converting its zoom if that
     // map is drawn in the other projection.
     const remountIn = useCallback((projection: Projection) => {
-        const {lat, lng, zoom, projection: from} = viewportRef.current;
-        const converted: Viewport = {lat, lng, zoom: convertZoom(zoom, from, projection, lat), projection};
+        const {lat, lng, zoom, projection: from, bearing} = viewportRef.current;
+        const converted: Viewport = {lat, lng, zoom: convertZoom(zoom, from, projection, lat), projection, bearing};
         viewportRef.current = converted;
         setViewport(converted);
         setReady(false);
@@ -1225,8 +1305,13 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
         }
     }, [remountIn]);
 
-    const onTerrainMove = useCallback((lat: number, lng: number, zoom: number) => {
-        onMove({lat, lng, zoom, projection: 'web'});
+    const onTurn = useCallback((bearing: number) => {
+        viewportRef.current = {...viewportRef.current, bearing};
+        localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify(viewportRef.current));
+    }, []);
+
+    const onTerrainMove = useCallback((lat: number, lng: number, zoom: number, bearing: number) => {
+        onMove({lat, lng, zoom, projection: 'web', bearing});
     }, [onMove]);
 
     const onTerrainReady = useCallback(() => setReady(true), []);
@@ -1329,6 +1414,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         lat={viewport.lat}
                         lng={viewport.lng}
                         zoom={viewport.zoom}
+                        bearing={viewport.bearing}
                         maxZoom={WEB_MAX_ZOOM}
                         tracks={tracks}
                         picked={picked}
@@ -1336,6 +1422,7 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                         field={field}
                         fieldOpacity={FIELD_OPACITY}
                         flyTo={flyTo}
+                        flySeconds={LOCATE_SECONDS}
                         onFlown={onFlown}
                         focus={shownFocus}
                         markers={markers}
@@ -1364,13 +1451,21 @@ export function MapView({tracks, picked = null, onPick, field = null, children, 
                     // always paint above the overlays, so it is moved rather than
                     // stacked around: bottom-right is the one corner nothing else uses.
                     zoomControl={false}
+                    rotate
+                    bearing={viewport.bearing}
+                    touchRotate
+                    // Shift and the wheel, which the 3D view doesn't have either.
+                    shiftKeyRotate={false}
+                    // Added by Compass, which places it.
+                    rotateControl={false}
                     whenReady={() => setReady(true)}
                 >
                     {/* A phone pinches to zoom, and the toolbar has that corner. */}
                     {!mobile && <ZoomControl position="bottomright"/>}
+                    <Compass mobile={mobile}/>
                     <MinZoom zoom={minZoom}/>
                     <MapResize/>
-                    <MapPersistence projection={drawn.projection} onMove={onMove}/>
+                    <MapPersistence projection={drawn.projection} onMove={onMove} onTurn={onTurn}/>
                     {tracks && <WorkoutTracks/>}
                     {onPick && <PickLayer picked={picked} onPick={onPick}/>}
                     {field && <ScoreFieldLayer field={field}/>}

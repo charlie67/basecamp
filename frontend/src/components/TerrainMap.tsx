@@ -153,6 +153,9 @@ interface TerrainMapProps {
   zoom: number;
   // Leaflet-numbered, like `zoom`.
   maxZoom: number;
+  // Degrees the map is turned clockwise on the screen, as Leaflet has it. MapLibre's
+  // bearing is the direction that is up, which is the other way round.
+  bearing: number;
   // Whether the workout tracks are drawn.
   tracks: boolean;
   // Given together to make the map clickable, as on the 2D map: each click reports
@@ -166,6 +169,7 @@ interface TerrainMapProps {
   // and ground to fit into a strip of the map, both as the 2D map takes them.
   // Zooms are Leaflet-numbered.
   flyTo?: FlyTo | null;
+  flySeconds?: number;
   onFlown?: () => void;
   focus?: MapFocus | null;
   // Things marked on the map, as the 2D map takes them.
@@ -176,7 +180,7 @@ interface TerrainMapProps {
   // On a phone the page's toolbar has the bottom edge, so the compass and zoom
   // buttons go top-right instead.
   compactControls?: boolean;
-  onMove: (lat: number, lng: number, zoom: number) => void;
+  onMove: (lat: number, lng: number, zoom: number, bearing: number) => void;
   onReady: () => void;
   onTileError: () => void;
 }
@@ -192,12 +196,14 @@ export default function TerrainMap({
   lng,
   zoom,
   maxZoom,
+  bearing,
   tracks,
   picked = null,
   onPick,
   field = null,
   fieldOpacity = 1,
   flyTo = null,
+  flySeconds = 1,
   onFlown,
   focus = null,
   markers,
@@ -240,6 +246,7 @@ export default function TerrainMap({
       center: [lng, lat],
       zoom: zoom - LEAFLET_ZOOM_OFFSET,
       maxZoom: maxZoom - LEAFLET_ZOOM_OFFSET,
+      bearing: -bearing,
       pitch: INITIAL_PITCH,
       maxPitch: MAX_PITCH,
       attributionControl: false,
@@ -395,7 +402,7 @@ export default function TerrainMap({
     let timer: number | undefined;
     instance.on('moveend', () => {
       const center = instance.getCenter();
-      latest.current.onMove(center.lat, center.lng, instance.getZoom() + LEAFLET_ZOOM_OFFSET);
+      latest.current.onMove(center.lat, center.lng, instance.getZoom() + LEAFLET_ZOOM_OFFSET, -instance.getBearing());
       window.clearTimeout(timer);
       timer = window.setTimeout(publishBounds, BOUNDS_DEBOUNCE_MS);
     });
@@ -515,9 +522,10 @@ export default function TerrainMap({
     map.flyTo({
       center: [flyTo.lng, flyTo.lat],
       zoom: Math.max(map.getZoom(), flyTo.zoom - LEAFLET_ZOOM_OFFSET),
+      duration: flySeconds * 1000,
     });
     onFlown?.();
-  }, [map, flyTo, onFlown]);
+  }, [map, flyTo, flySeconds, onFlown]);
 
   useEffect(() => {
     if (!map || !focus) return;
@@ -537,8 +545,9 @@ export default function TerrainMap({
           right: padding,
         },
         maxZoom: focusMaxZoom - LEAFLET_ZOOM_OFFSET,
-        // Keeps the tilt: fitBounds would otherwise look straight down.
+        // Keeps the tilt and the turn: fitBounds would otherwise look straight down, north up.
         pitch: map.getPitch(),
+        bearing: map.getBearing(),
       },
     );
   }, [map, focus, focusMaxZoom, focusPadding]);
