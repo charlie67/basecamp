@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { startCompass } from '../lib/compass.ts';
 import { isNativeApp, nativeGeolocation } from '../native.ts';
 
 // In the iOS app the app finds the position: see nativeGeolocation.
@@ -15,12 +16,13 @@ interface LocationState {
   // The device's last known position, kept up to date while it is being watched.
   located: Located | null;
   // The way the device faces, in degrees clockwise from true north. Null when that
-  // isn't known, and always outside the iOS app.
+  // isn't known, and always on a desktop.
   heading: number | null;
   locating: boolean;
   error: string | null;
   /**
-   * Asks for the device's position, prompting for permission the first time.
+   * Asks for the device's position, prompting for permission the first time, and
+   * answers at once when it is already being watched.
    * Resolves with it, or null when it could not be had (the reason is in
    * `error`). The first success also starts a watch that moves the "you are
    * here" marker as you walk. Kept in a store, not a page, so the marker and the
@@ -39,6 +41,9 @@ interface LocationState {
 // Long enough to get a first GPS fix outdoors. Desktop browsers answer from
 // Wi-Fi or the IP address, which takes about a second.
 const LOCATE_TIMEOUT_MS = 20_000;
+// A quick, rough position is good enough to go to within this many metres: the map
+// then still has you on the screen.
+const ROUGH_ACCURACY_M = 500;
 const ERROR_SHOWN_MS = 6_000;
 
 function describe(error: GeolocationPositionError): string {
@@ -68,7 +73,7 @@ let watchId: number | null = null;
 let following = false;
 let errorTimer: number | undefined;
 
-export const useLocationStore = create<LocationState>((set) => {
+export const useLocationStore = create<LocationState>((set, get) => {
   const fail = (message: string) => {
     window.clearTimeout(errorTimer);
     set({ locating: false, error: message });
@@ -137,18 +142,64 @@ export const useLocationStore = create<LocationState>((set) => {
         return Promise.resolve(null);
       }
 
+      // Before anything is waited for, as it may ask permission, which takes a tap.
+      if (!isNativeApp) {
+        startCompass((heading) => {
+          if (heading !== get().heading) set({ heading });
+        });
+      }
+
       window.clearTimeout(errorTimer);
+      // Already being watched, so the marker is where the device is: no need to wait
+      // for a fresh fix, which can take GPS many seconds.
+      const { located: known } = get();
+      if (known && watchId !== null) {
+        set({ locating: false, error: null });
+        return Promise.resolve(known);
+      }
+
       set({ locating: true, error: null });
       return new Promise((resolve) => {
+        let settled = false;
+        let rough: Located | null = null;
+        const found = (located: Located) => {
+          settled = true;
+          set({ located, locating: false });
+          // Goes on improving the marker from here.
+          startWatching();
+          resolve(located);
+        };
+
+        // Wi-Fi or a recent position usually answers long before GPS does, and is
+        // enough to go to when it is close. The app answers in its own way, just once.
+        if (!isNativeApp) {
+          geolocation().getCurrentPosition(
+            (position) => {
+              if (settled) return;
+              rough = fromPosition(position);
+              if (rough.accuracy <= ROUGH_ACCURACY_M) found(rough);
+            },
+            // The precise request below reports what went wrong.
+            () => undefined,
+            { enableHighAccuracy: false, timeout: LOCATE_TIMEOUT_MS, maximumAge: 60_000 },
+          );
+        }
+
         geolocation().getCurrentPosition(
           (position) => {
-            const located = fromPosition(position);
-            set({ located, locating: false });
-            startWatching();
-            resolve(located);
+            // Too late to be the answer, and the watch has the marker by now.
+            if (!settled) found(fromPosition(position));
           },
           (error) => {
-            if (error.code === error.PERMISSION_DENIED) denied();
+            if (settled) return;
+            if (error.code === error.PERMISSION_DENIED) {
+              denied();
+            } else if (rough) {
+              // Better than nothing: its ring shows how rough it is.
+              found(rough);
+              return;
+            }
+            settled = true;
             fail(describe(error));
             resolve(null);
           },
